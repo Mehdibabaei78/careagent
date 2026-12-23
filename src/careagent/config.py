@@ -1,0 +1,489 @@
+"""Application and domain configuration.
+
+Precedence: CLI overrides > environment (`CAREAGENT_` prefix, `__` between
+sections) > YAML > defaults. Unknown keys are errors. Every configuration
+error is reported with the source file, the dotted key and the allowed values.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Mapping
+from datetime import datetime
+from enum import Enum, StrEnum
+from pathlib import Path
+from typing import Any, Literal, get_args, get_origin
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic_core import ErrorDetails
+
+ENV_PREFIX = "CAREAGENT_"
+ENV_NESTED_DELIMITER = "__"
+DEFAULT_CONFIG_PATH = Path("config") / "default.yaml"
+DOMAINS_DIR = Path("config") / "domains"
+
+
+class ToolKind(StrEnum):
+    """What a tool does; mirrors the core contract in Appendix C."""
+
+    READ = "read"
+    WRITE = "write"
+    GENERIC = "generic"
+    TRANSFER = "transfer"
+
+
+ApprovalMode = Literal["never", "always", "over_threshold"]
+RuleMode = Literal["enforce", "monitor", "off"]
+
+
+class ConfigError(Exception):
+    """A configuration problem with enough context to fix it."""
+
+    def __init__(self, message: str, *, file: str, key: str, allowed: tuple[str, ...] = ()) -> None:
+        super().__init__(message)
+        self.file = file
+        self.key = key
+        self.allowed = allowed
+
+
+def _format_error(source: str, key: str, detail: str, allowed: tuple[str, ...]) -> str:
+    shown_key = key or "<root>"
+    allowed_text = ", ".join(allowed) if allowed else "n/a"
+    return f"Config error in {source}: key '{shown_key}': {detail} (allowed: {allowed_text})"
+
+
+class LLMConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    model: str | None = None
+    args: dict[str, Any] = Field(default_factory=dict)
+    tool_choice: Literal["required", "auto"] = "required"
+    timeout_seconds: int = Field(default=120, ge=1)
+    max_attempts: int = Field(default=4, ge=1, le=4)
+
+
+class ReactConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["single_call", "two_call"] = "single_call"
+
+
+class LimitsConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    internal_iterations: int = Field(default=6, ge=1)
+    llm_calls_per_session: int = Field(default=60, ge=1)
+    minutes_per_session: int = Field(default=15, ge=1)
+    usd_per_session: float = Field(default=1.0, ge=0)
+    usd_per_run: float = Field(default=25.0, ge=0)
+    env_errors_before_transfer: int = Field(default=8, ge=1)
+
+
+class TraceConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    dir: str = "runs"
+    redact_pii: bool = True
+
+
+class HitlConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["prompt", "queue", "shadow", "deny"] | None = None
+    threshold_usd: float = Field(default=500, ge=0)
+    timeout_seconds: int = Field(default=900, ge=1)
+
+
+class GuardConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    semantic_check: Literal["off", "on"] = "off"
+
+
+class AppConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    llm: LLMConfig = Field(default_factory=LLMConfig)
+    react: ReactConfig = Field(default_factory=ReactConfig)
+    limits: LimitsConfig = Field(default_factory=LimitsConfig)
+    trace: TraceConfig = Field(default_factory=TraceConfig)
+    hitl: HitlConfig = Field(default_factory=HitlConfig)
+    guard: GuardConfig = Field(default_factory=GuardConfig)
+
+
+class ToolConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: ToolKind
+    approval: ApprovalMode | None = None
+
+    @field_validator("approval")
+    @classmethod
+    def _approval_only_on_write(cls, value: ApprovalMode | None, info: Any) -> ApprovalMode | None:
+        kind = info.data.get("kind")
+        if value is not None and kind is not ToolKind.WRITE:
+            raise ValueError("'approval' is only allowed on write tools")
+        return value
+
+    def model_post_init(self, __context: Any) -> None:
+        if self.kind is ToolKind.WRITE and self.approval is None:
+            self.approval = "always"
+
+
+class DomainConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    domain: str
+    policy_time: datetime | None = None
+    tools: dict[str, ToolConfig] = Field(default_factory=dict)
+    rules: dict[str, RuleMode] = Field(default_factory=dict)
+
+    @field_validator("domain")
+    @classmethod
+    def _non_empty_domain(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must not be empty")
+        return value
+
+    @field_validator("rules", mode="before")
+    @classmethod
+    def _normalize_rule_modes(cls, value: Any) -> Any:
+        if not isinstance(value, dict):
+            return value
+        normalized: dict[Any, Any] = {}
+        for key, mode in value.items():
+            if mode is False:
+                mode = "off"
+            elif mode is True:
+                mode = "enforce"
+            normalized[key] = mode
+        return normalized
+
+    def tool_kind(self, name: str) -> ToolKind:
+        """Declared kind of a tool; an undeclared tool is treated as WRITE."""
+        tool = self.tools.get(name)
+        return tool.kind if tool is not None else ToolKind.WRITE
+
+
+_SECTION_MODELS: dict[str, type[BaseModel]] = {
+    "llm": LLMConfig,
+    "react": ReactConfig,
+    "limits": LimitsConfig,
+    "trace": TraceConfig,
+    "hitl": HitlConfig,
+    "guard": GuardConfig,
+}
+
+
+# ---------------------------------------------------------------------------
+# Annotation helpers
+
+
+def _nested_models(annotation: Any) -> list[type[BaseModel]]:
+    """BaseModel types reachable through a dict value or an optional wrapper."""
+    origin = get_origin(annotation)
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return [annotation]
+    if origin is dict:
+        return _nested_models(get_args(annotation)[1])
+    if origin in (Literal,):
+        return []
+    if origin is not None:
+        found: list[type[BaseModel]] = []
+        for arg in get_args(annotation):
+            if arg is not type(None):
+                found.extend(_nested_models(arg))
+        return found
+    return []
+
+
+def _type_name(annotation: Any) -> tuple[str, ...]:
+    if annotation is bool:
+        return ("true", "false")
+    if annotation is int:
+        return ("integer",)
+    if annotation is float:
+        return ("number",)
+    if annotation is str:
+        return ("string",)
+    origin = get_origin(annotation)
+    if origin is dict:
+        return ("mapping",)
+    if origin in (list, tuple, set, frozenset):
+        return ("list",)
+    if isinstance(annotation, type) and issubclass(annotation, Enum):
+        return tuple(str(member.value) for member in annotation)
+    return ()
+
+
+def allowed_values(annotation: Any) -> tuple[str, ...]:
+    """Human-readable list of allowed values for an annotated field type."""
+    origin = get_origin(annotation)
+    if origin is Literal:
+        return tuple(str(value) for value in get_args(annotation))
+    if origin is not None:
+        if origin is dict:
+            return ("mapping",)
+        if origin in (list, tuple, set, frozenset):
+            return ("list",)
+        values: list[str] = []
+        for arg in get_args(annotation):
+            if arg is not type(None):
+                for item in allowed_values(arg):
+                    if item not in values:
+                        values.append(item)
+        return tuple(values)
+    if isinstance(annotation, type) and issubclass(annotation, Enum):
+        return tuple(str(member.value) for member in annotation)
+    return _type_name(annotation)
+
+
+def annotation_at(model: type[BaseModel], loc: tuple[Any, ...]) -> Any:
+    """Walk a pydantic error location to the annotation that produced it."""
+    current: Any = model
+    for part in loc:
+        origin = get_origin(current)
+        if isinstance(current, type) and issubclass(current, BaseModel):
+            if not isinstance(part, str):
+                return current
+            if part in current.model_fields:
+                current = current.model_fields[part].annotation
+            # Otherwise `part` is a dictionary key (tool name, rule id) and the
+            # model of the dictionary values stays current.
+        elif origin is dict:
+            current = get_args(current)[1]
+        elif origin is Literal:
+            return current
+        else:
+            candidates = _nested_models(current)
+            matched = next(
+                (
+                    candidate
+                    for candidate in candidates
+                    if isinstance(part, str) and part in candidate.model_fields
+                ),
+                None,
+            )
+            if matched is not None and isinstance(part, str):
+                current = matched.model_fields[part].annotation
+            else:
+                return current
+    return current
+
+
+# ---------------------------------------------------------------------------
+# Unknown-key pre-walk
+
+
+def _check_unknown_keys(
+    data: Mapping[str, Any],
+    model: type[BaseModel],
+    *,
+    source: str,
+    prefix: str = "",
+) -> None:
+    fields = model.model_fields
+    for key, value in data.items():
+        dotted = f"{prefix}{key}"
+        if not isinstance(key, str) or key not in fields:
+            allowed = tuple(sorted(fields))
+            raise ConfigError(
+                _format_error(source, dotted, "unknown key", allowed),
+                file=source,
+                key=dotted,
+                allowed=allowed,
+            )
+        field = fields[key]
+        nested = _nested_models(field.annotation)
+        if isinstance(value, Mapping) and nested:
+            if get_origin(field.annotation) is dict:
+                # Dictionary keys are user data (tool names, rule IDs), not fields.
+                for item_key, item_value in value.items():
+                    item_path = f"{dotted}.{item_key}"
+                    if isinstance(item_value, Mapping):
+                        _check_unknown_keys(
+                            item_value, nested[0], source=source, prefix=f"{item_path}."
+                        )
+            else:
+                _check_unknown_keys(value, nested[0], source=source, prefix=f"{dotted}.")
+
+
+def _validation_error(exc: ValidationError, model: type[BaseModel], *, source: str) -> ConfigError:
+    errors = exc.errors()
+    first: ErrorDetails = errors[0]
+    loc = tuple(first["loc"])
+    key = ".".join(str(part) for part in loc)
+    annotation = annotation_at(model, loc)
+    allowed = allowed_values(annotation)
+    if not allowed:
+        expected = first.get("ctx", {}).get("expected")
+        if isinstance(expected, str):
+            allowed = tuple(part.strip(" '") for part in expected.split(" or "))
+    detail = str(first["msg"])
+    raw_input = first.get("input")
+    if isinstance(raw_input, (str, int, float, bool)) and str(raw_input) not in detail:
+        detail = f"{detail} (got {raw_input!r})"
+    return ConfigError(
+        _format_error(source, key, detail, allowed),
+        file=source,
+        key=key,
+        allowed=allowed,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Loading
+
+
+def _read_yaml(path: Path, *, required: bool) -> dict[str, Any]:
+    source = str(path)
+    if not path.exists():
+        if required:
+            raise ConfigError(
+                _format_error(source, "", "file not found", ()),
+                file=source,
+                key="",
+            )
+        return {}
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        raise ConfigError(
+            _format_error(source, "", f"cannot read YAML: {exc}", ()),
+            file=source,
+            key="",
+        ) from exc
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ConfigError(
+            _format_error(source, "", "top level must be a mapping", ("mapping",)),
+            file=source,
+            key="",
+            allowed=("mapping",),
+        )
+    return {str(key): value for key, value in raw.items()}
+
+
+def _env_overrides(env: Mapping[str, str]) -> dict[str, Any]:
+    merged: dict[str, Any] = {}
+    for raw_name, raw_value in env.items():
+        if not raw_name.startswith(ENV_PREFIX):
+            continue
+        rest = raw_name[len(ENV_PREFIX) :]
+        parts = rest.split(ENV_NESTED_DELIMITER)
+        if len(parts) < 2:
+            continue
+        section = parts[0].lower()
+        if section not in _SECTION_MODELS:
+            # Environment variables outside the configuration sections
+            # (for example CAREAGENT_CONSOLE_TOKEN) are not config errors.
+            continue
+        path = [section, *[part.lower() for part in parts[1:]]]
+        if any(not part for part in path):
+            continue
+        try:
+            value: Any = yaml.safe_load(raw_value)
+        except yaml.YAMLError as exc:
+            source = f"environment variable {raw_name}"
+            raise ConfigError(
+                _format_error(source, ".".join(path), f"invalid value: {exc}", ()),
+                file=source,
+                key=".".join(path),
+            ) from exc
+        cursor = merged
+        for part in path[:-1]:
+            child = cursor.get(part)
+            if not isinstance(child, dict):
+                child = {}
+                cursor[part] = child
+            cursor = child
+        cursor[path[-1]] = value
+    return merged
+
+
+def _deep_merge(base: Mapping[str, Any], override: Mapping[str, Any]) -> dict[str, Any]:
+    result: dict[str, Any] = {key: value for key, value in base.items()}
+    for key, value in override.items():
+        existing = result.get(key)
+        if isinstance(value, Mapping) and isinstance(existing, Mapping):
+            result[key] = _deep_merge(existing, value)
+        else:
+            result[key] = value
+    return result
+
+
+def _as_mapping(value: Any, *, source: str) -> dict[str, Any]:
+    if value is None:
+        return {}
+    if not isinstance(value, Mapping):
+        raise ConfigError(
+            _format_error(source, "", "overrides must be a mapping", ("mapping",)),
+            file=source,
+            key="",
+            allowed=("mapping",),
+        )
+    return {str(key): item for key, item in value.items()}
+
+
+def load_config(
+    config_path: Path | str | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+    cli_overrides: Mapping[str, Any] | None = None,
+) -> AppConfig:
+    """Load the application configuration with full precedence and strict keys."""
+    if config_path is None:
+        path = DEFAULT_CONFIG_PATH
+        required = False
+    else:
+        path = Path(config_path)
+        required = True
+    source = str(path)
+    yaml_data = _read_yaml(path, required=required)
+    _check_unknown_keys(yaml_data, AppConfig, source=source)
+
+    environment = os.environ if env is None else env
+    env_data = _env_overrides(environment)
+    for section, section_data in env_data.items():
+        model = _SECTION_MODELS[section]
+        if isinstance(section_data, Mapping):
+            _check_unknown_keys(
+                section_data,
+                model,
+                source=f"environment ({ENV_PREFIX}{section.upper()}__*)",
+                prefix=f"{section}.",
+            )
+
+    cli_source = "command line"
+    cli_data = _as_mapping(cli_overrides, source=cli_source)
+    _check_unknown_keys(cli_data, AppConfig, source=cli_source)
+
+    merged = _deep_merge(_deep_merge({}, yaml_data), env_data)
+    merged = _deep_merge(merged, cli_data)
+    try:
+        return AppConfig.model_validate(merged)
+    except ValidationError as exc:
+        raise _validation_error(exc, AppConfig, source=source) from exc
+
+
+def load_domain_config(domain: str, path: Path | str | None = None) -> DomainConfig:
+    """Load `config/domains/<domain>.yaml` strictly."""
+    file_path = Path(path) if path is not None else DOMAINS_DIR / f"{domain}.yaml"
+    source = str(file_path)
+    data = _read_yaml(file_path, required=True)
+    _check_unknown_keys(data, DomainConfig, source=source)
+    try:
+        config = DomainConfig.model_validate(data)
+    except ValidationError as exc:
+        raise _validation_error(exc, DomainConfig, source=source) from exc
+    if config.domain != domain:
+        detail = f"file declares domain '{config.domain}' but '{domain}' was requested"
+        raise ConfigError(
+            _format_error(source, "domain", detail, (domain,)),
+            file=source,
+            key="domain",
+            allowed=(domain,),
+        )
+    return config

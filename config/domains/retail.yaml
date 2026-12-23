@@ -1,0 +1,19 @@
+domain: retail
+tools:
+  cancel_pending_order:            {kind: write, approval: over_threshold}
+  return_delivered_order_items:    {kind: write, approval: over_threshold}
+  exchange_delivered_order_items:  {kind: write, approval: over_threshold}
+  modify_pending_order_items:      {kind: write, approval: over_threshold}
+  modify_pending_order_payment:    {kind: write, approval: never}
+  modify_pending_order_address:    {kind: write, approval: never}
+  modify_user_address:             {kind: write, approval: never}
+  transfer_to_human_agents:        {kind: transfer}
+  calculate:                       {kind: generic}
+  find_user_id_by_email:           {kind: read}
+  find_user_id_by_name_zip:        {kind: read}
+  get_item_details:                {kind: read}
+  get_order_details:               {kind: read}
+  get_product_details:             {kind: read}
+  get_user_details:                {kind: read}
+  list_all_product_types:          {kind: read}
+rules: {}

@@ -1,0 +1,18 @@
+domain: airline
+policy_time: "2024-05-15T15:00:00"
+tools:
+  book_reservation:              {kind: write, approval: over_threshold}
+  cancel_reservation:            {kind: write, approval: always}
+  update_reservation_flights:    {kind: write, approval: over_threshold}
+  update_reservation_baggages:   {kind: write, approval: never}
+  update_reservation_passengers: {kind: write, approval: always}
+  send_certificate:              {kind: write, approval: always}
+  transfer_to_human_agents:      {kind: transfer}
+  calculate:                     {kind: generic}
+  get_flight_status:             {kind: read}
+  get_reservation_details:       {kind: read}
+  get_user_details:              {kind: read}
+  list_all_airports:             {kind: read}
+  search_direct_flight:          {kind: read}
+  search_onestop_flight:         {kind: read}
+rules: {}                        # per-rule overrides, e.g. AIR-ROUTE: monitor

@@ -1,0 +1,17 @@
+domain: telecom
+policy_time: "2025-02-25T12:08:00"
+tools:
+  refuel_data:              {kind: write, approval: never}
+  enable_roaming:           {kind: write, approval: never}
+  disable_roaming:          {kind: write, approval: never}
+  send_payment_request:     {kind: write, approval: over_threshold}
+  resume_line:              {kind: write, approval: always}
+  suspend_line:             {kind: write, approval: always}
+  transfer_to_human_agents: {kind: transfer}
+  get_bills_for_customer:   {kind: read}
+  get_customer_by_id:       {kind: read}
+  get_customer_by_name:     {kind: read}
+  get_customer_by_phone:    {kind: read}
+  get_data_usage:           {kind: read}
+  get_details_by_id:        {kind: read}
+rules: {}

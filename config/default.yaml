@@ -1,0 +1,24 @@
+llm:
+  model: null            # required for live use, any LiteLLM name; no default on purpose
+  args: {}               # passed through, e.g. temperature or reasoning_effort
+  tool_choice: required  # required | auto
+  timeout_seconds: 120
+  max_attempts: 4
+react:
+  mode: single_call      # single_call | two_call
+limits:
+  internal_iterations: 6
+  llm_calls_per_session: 60
+  minutes_per_session: 15
+  usd_per_session: 1.0
+  usd_per_run: 25.0
+  env_errors_before_transfer: 8
+trace:
+  dir: runs
+  redact_pii: true
+hitl:
+  mode: null             # null = driver default: chat prompt, console queue, bench shadow
+  threshold_usd: 500
+  timeout_seconds: 900
+guard:
+  semantic_check: "off"  # quoted: bare off is a boolean in YAML

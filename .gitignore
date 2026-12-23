@@ -1,0 +1,29 @@
+# Vendored tau2-bench checkout (created by scripts/bootstrap.py)
+vendor/
+
+# Runtime output
+runs/
+data/
+
+# Secrets
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+build/
+dist/
+.venv/
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
