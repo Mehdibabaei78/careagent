@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 from datetime import datetime
-from enum import Enum, StrEnum
+from enum import Enum
 from pathlib import Path
 from typing import Any, Literal, get_args, get_origin
 
@@ -18,19 +18,12 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from pydantic_core import ErrorDetails
 
+from careagent.core.models import ToolKind
+
 ENV_PREFIX = "CAREAGENT_"
 ENV_NESTED_DELIMITER = "__"
 DEFAULT_CONFIG_PATH = Path("config") / "default.yaml"
 DOMAINS_DIR = Path("config") / "domains"
-
-
-class ToolKind(StrEnum):
-    """What a tool does; mirrors the core contract in Appendix C."""
-
-    READ = "read"
-    WRITE = "write"
-    GENERIC = "generic"
-    TRANSFER = "transfer"
 
 
 ApprovalMode = Literal["never", "always", "over_threshold"]

@@ -70,6 +70,12 @@ exclude = ["vendor"]
 module = ["tau2.*", "litellm.*", "yaml", "uvicorn.*", "opentelemetry.*"]
 ignore_missing_imports = true
 
+# tau2 ships no py.typed marker, so mypy sees its classes as Any; subclassing
+# HalfDuplexAgent is intentional and confined to this adapter package.
+[[tool.mypy.overrides]]
+module = "careagent.adapters.tau2.*"
+disallow_subclassing_any = false
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"

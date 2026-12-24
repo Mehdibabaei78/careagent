@@ -16,13 +16,17 @@ from typing import Literal, NoReturn
 
 import typer
 
+from careagent.chat import ChatError, ChatSession, run_chat
 from careagent.config import (
     DEFAULT_CONFIG_PATH,
     DOMAINS_DIR,
+    AppConfig,
     ConfigError,
     load_config,
     load_domain_config,
 )
+from careagent.core.ports import LLMPort
+from careagent.llm_check import run_llm_check
 
 TAU2_COMMIT = "989d3285ae669e49503324bdb9981bf14fccedeb"
 TAU2_DIR = Path("vendor") / "tau2-bench"
@@ -177,13 +181,64 @@ def doctor() -> None:
         raise typer.Exit(code=1)
 
 
+def _build_llm(config: AppConfig) -> LLMPort:
+    """Create the provider client for the configured model (lazy import)."""
+    from careagent.adapters.llm_litellm import LiteLLMClient
+
+    return LiteLLMClient.from_config(config.llm)
+
+
+def _build_chat_session(
+    domain: str,
+    llm: LLMPort,
+    *,
+    task_id: str | None,
+    config: AppConfig,
+) -> ChatSession:
+    """Create the environment-backed chat session (lazy import)."""
+    from careagent.adapters.tau2.chat import build_chat_session
+
+    return build_chat_session(
+        domain,
+        llm,
+        task_id=task_id,
+        model=config.llm.model or "fake",
+        tool_choice=config.llm.tool_choice,
+        llm_args=config.llm.args,
+    )
+
+
+def _read_line(prompt: str) -> str | None:
+    """Write a prompt and read one line; ``None`` on end of input."""
+    sys.stdout.write(prompt)
+    sys.stdout.flush()
+    line = sys.stdin.readline()
+    if line == "":
+        return None
+    return line.rstrip("\r\n")
+
+
 @llm_app.command("check")
 def llm_check(
     model: str | None = typer.Option(None, "--model", help="Model name to test."),
 ) -> None:
     """Verify the chosen model supports tool calling and tool_choice."""
-    del model
-    _not_yet("llm check", 1)
+    try:
+        config = load_config()
+        chosen = model or config.llm.model
+        if not chosen:
+            typer.echo(
+                "No model configured: pass --model or set llm.model in config/default.yaml.",
+                err=True,
+            )
+            raise typer.Exit(code=1)
+        report = run_llm_check(_build_llm(config), chosen)
+    except ConfigError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(report.render())
+    if not report.ok:
+        raise typer.Exit(code=1)
 
 
 @app.command()
@@ -192,8 +247,20 @@ def chat(
     as_task: str | None = typer.Option(None, "--as-task", help="Play customer for this task id."),
 ) -> None:
     """Chat with the agent while playing the customer."""
-    del domain, as_task
-    _not_yet("chat", 1)
+    if domain not in DOMAINS:
+        typer.echo(
+            f"Unknown domain {domain!r}; choose one of: {', '.join(DOMAINS)}.",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+    try:
+        config = load_config()
+        llm = _build_llm(config)
+        session = _build_chat_session(domain, llm, task_id=as_task, config=config)
+    except (ConfigError, ChatError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    run_chat(session, read_line=_read_line, write=typer.echo)
 
 
 @bench_app.command("run")

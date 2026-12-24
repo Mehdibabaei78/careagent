@@ -81,19 +81,6 @@ def test_bench_help_snapshot() -> None:
 @pytest.mark.parametrize(
     ("args", "message"),
     [
-        (["llm", "check"], "llm check arrives in Phase 1; not available yet."),
-        (
-            ["llm", "check", "--model", "gpt-4.1"],
-            "llm check arrives in Phase 1; not available yet.",
-        ),
-        (
-            ["chat", "--domain", "mock"],
-            "chat arrives in Phase 1; not available yet.",
-        ),
-        (
-            ["chat", "--domain", "mock", "--as-task", "create_task_1"],
-            "chat arrives in Phase 1; not available yet.",
-        ),
         (
             ["bench", "gold-check"],
             "bench gold-check arrives in Phase 3; not available yet.",

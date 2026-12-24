@@ -2,7 +2,7 @@
 
 ## Current phase
 
-**Phase 0 — Foundation: complete.** Next: Phase 1 — ReAct loop.
+**Phase 1 — ReAct loop: complete.** Next: Phase 2 — Observability.
 
 ## Checklist
 
@@ -21,9 +21,26 @@
       8 cannot be checked offline on 3.12).
 - [x] T0.6 `scripts/check_traceability.py`; Phase 0 IDs covered: FR-I1, NFR-7, NFR-8, FR-B1.
 
+### Phase 1
+
+- [x] T1.1 `core/errors.py`, `core/models.py` with frozen models and usage accounting (FR-R11).
+- [x] T1.2 `core/ports.py` (`LLMPort`, `ToolPort`, `ApprovalPort`, `TracePort`, ...) (NFR-2).
+- [x] T1.3 `core/history.py` conversation history with projection to provider messages (FR-R8).
+- [x] T1.4 `core/prompts.py` system prompt and policy; `react.mode: single_call | two_call` (FR-R2, FR-R10).
+- [x] T1.5 `core/machine.py` ReAct state machine: tool calls, validation errors fed back, retries,
+      iteration limit, transfer, confirmation state, counters (FR-R1, FR-R3–R7, FR-R9, FR-R14).
+- [x] T1.6 `adapters/llm_litellm.py` LiteLLM client with retries, timeouts and error mapping
+      (FR-R13); `adapters/llm_fake.py` for offline tests.
+- [x] T1.7 `adapters/tau2/adapter.py` and `adapters/tau2/runner.py`: `CareAgentTau2Agent`,
+      env/tool translation, scripted customer, `run_text`/`load_results` (FR-R12).
+- [x] T1.8 Offline e2e runs: `tests/e2e/test_mock_offline.py` (reward 1.0) and
+      `tests/e2e/test_airline_offline.py` (airline task 1, reward 1.0) (FR-B1).
+- [x] T1.9 `careagent llm check` (FR-I3) and `careagent chat --domain D [--as-task ID]`
+      (FR-I2, including telecom `/tools` + `/do`). Tests use `FakeLLM` and no API key, so no
+      live (paid) call was made in this phase.
+
 ### Later phases
 
-- [ ] Phase 1 — ReAct loop
 - [ ] Phase 2 — Observability
 - [ ] Phase 3 — Guardrails
 - [ ] Phase 4 — Human-in-the-loop approval
@@ -54,6 +71,22 @@ uv run --no-project --python 3.12 scripts/bootstrap.py (second run) -> no-op, ex
 The scripted offline mock run through `run_domain` with every `*_API_KEY` removed is covered by
 `tests/e2e/test_mock_offline.py` (reward `1.0`).
 
+## Last gate output (Phase 1)
+
+Environment: Python 3.12 (uv), `uv run` from the repo root, Windows; every `*_API_KEY` removed.
+
+```text
+uv run ruff check .                                  -> All checks passed! (exit 0)
+uv run ruff format --check .                         -> 41 files already formatted (exit 0)
+uv run mypy --strict src                             -> Success: no issues found in 19 source files (exit 0)
+uv run pytest -q                                     -> 312 passed (exit 0)
+uv run python scripts/check_traceability.py --phase 1 -> Traceability OK for phase 1: 21 requirement IDs covered. (exit 0)
+uv run pytest -q tests/e2e                           -> 4 passed (exit 0)
+```
+
+Gate 1's two offline e2e runs pass: mock `create_task_1` and airline task `1` both reach reward
+`1.0` with every `*_API_KEY` removed. No live LLM or benchmark call was made in this phase.
+
 ## Spec issues
 
 None.
@@ -82,3 +115,17 @@ None.
 - **Dependencies.** Everything in `pyproject.toml` comes from Appendix E (`pydantic`,
   `pydantic-settings`, `pyyaml`, `typer`, `rich`, `tau2`, `fastapi`, `uvicorn`, `jinja2`,
   `python-multipart`; `otel` extra; dev group). No dependencies outside Appendix E.
+- **τ-bench typing override.** τ-bench ships no `py.typed` marker, so mypy treats its classes as
+  `Any`; `[[tool.mypy.overrides]] module = "careagent.adapters.tau2.*"` sets
+  `disallow_subclassing_any = false`. The relaxation is confined to the adapter package.
+- **`llm check` synthetic-history probe.** The third probe sends a history with an assistant
+  tool call and its tool result; the model passes when it replies with non-empty text or a
+  tool call. A blank reply counts as unsupported because it does not prove the history was
+  accepted. Each failed probe names the config fix (`llm.model` / `llm.tool_choice: auto`).
+- **Chat turn bound.** `Tau2ChatSession.send` runs agent tool calls against the env until the
+  agent replies in text, with a `MAX_TOOL_ROUNDS` safety cap. In practice the ReAct iteration
+  limit (`limits.internal_iterations`) stops a looping model first and the adapter answers with
+  a graceful text fallback; the chat cap remains as a second guard.
+- **Chat test module names.** `tests/unit/test_chat.py` tests the env-agnostic loop and
+  `tests/integration/test_tau2_chat.py` tests the τ-bench session, because test directories have
+  no `__init__.py` and duplicate basenames collide during collection.
