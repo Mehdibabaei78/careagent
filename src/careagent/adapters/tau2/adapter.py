@@ -11,6 +11,7 @@ one incoming τ-bench message into one outgoing ``AssistantMessage``.
 from __future__ import annotations
 
 import copy
+import threading
 import uuid
 from collections.abc import Callable, Mapping
 from typing import Any, Literal
@@ -49,6 +50,7 @@ from careagent.core.models import (
     ToolResultItem,
     ToolReturned,
     ToolSpec,
+    TraceEvent,
     Usage,
     UserMessageItem,
 )
@@ -67,6 +69,7 @@ from careagent.core.ports import (
     TracePort,
 )
 from careagent.core.prompts import THOUGHT_PARAM, PromptSet
+from careagent.trace.writer import JsonlTraceWriter, TraceRecorder
 
 
 class Tau2AgentState(BaseModel):
@@ -319,7 +322,7 @@ class CareAgentTau2Agent(HalfDuplexAgent):
         output_guard: OutputGuardPort | None = None,
         approvals: ApprovalPort | None = None,
         approval_policy: ApprovalPolicyPort | None = None,
-        trace: TracePort | None = None,
+        trace: TracePort | TraceRecorder | None = None,
         clock: Clock | None = None,
         domain_config: DomainConfig | None = None,
         react_mode: Literal["single_call", "two_call"] = "single_call",
@@ -334,25 +337,50 @@ class CareAgentTau2Agent(HalfDuplexAgent):
         self.seed: int | None = None
         config = _resolve_domain_config(domain, domain_config)
         specs = [tool_spec_from_tau2(tool, config) for tool in tools]
-        prompts = PromptSet(policy=domain_policy, tools=specs)
-        self._machine = ReActMachine(
-            prompts=prompts,
-            llm=llm,
-            guard=guard if guard is not None else AllowAllGuard(),
-            output_guard=output_guard if output_guard is not None else AllowAllOutputGuard(),
-            approvals=approvals if approvals is not None else _NoApprovals(),
-            approval_policy=(
-                approval_policy if approval_policy is not None else NoApprovalPolicy()
-            ),
-            trace=trace if trace is not None else NullTrace(),
-            clock=clock if clock is not None else SystemClock(),
-            model=model,
-            react_mode=react_mode,
-            llm_args=dict(llm_args) if llm_args is not None else None,
-            tool_choice=tool_choice,
-            internal_iterations=internal_iterations,
-            env_errors_before_transfer=env_errors_before_transfer,
-            approval_timeout_seconds=approval_timeout_seconds,
+        self._prompts = PromptSet(policy=domain_policy, tools=specs)
+        self._llm = llm
+        self._guard: GuardPort = guard if guard is not None else AllowAllGuard()
+        self._output_guard: OutputGuardPort = (
+            output_guard if output_guard is not None else AllowAllOutputGuard()
+        )
+        self._approvals: ApprovalPort = approvals if approvals is not None else _NoApprovals()
+        self._approval_policy: ApprovalPolicyPort = (
+            approval_policy if approval_policy is not None else NoApprovalPolicy()
+        )
+        self._clock: Clock = clock if clock is not None else SystemClock()
+        self._model = model
+        self._react_mode: Literal["single_call", "two_call"] = react_mode
+        self._tool_choice = tool_choice
+        self._llm_args: dict[str, Any] | None = dict(llm_args) if llm_args is not None else None
+        self._internal_iterations = internal_iterations
+        self._env_errors_before_transfer = env_errors_before_transfer
+        self._approval_timeout_seconds = approval_timeout_seconds
+        self._recorder: TraceRecorder | None = trace if isinstance(trace, TraceRecorder) else None
+        trace_port: TracePort = (
+            NullTrace() if trace is None or isinstance(trace, TraceRecorder) else trace
+        )
+        self._machine = self._make_machine(trace_port)
+        self._sessions: dict[str, tuple[ReActMachine, JsonlTraceWriter, AgentState]] = {}
+        self._sessions_lock = threading.Lock()
+
+    def _make_machine(self, trace_port: TracePort) -> ReActMachine:
+        """Build a ReAct machine sharing this agent's prompts and settings."""
+        return ReActMachine(
+            prompts=self._prompts,
+            llm=self._llm,
+            guard=self._guard,
+            output_guard=self._output_guard,
+            approvals=self._approvals,
+            approval_policy=self._approval_policy,
+            trace=trace_port,
+            clock=self._clock,
+            model=self._model,
+            react_mode=self._react_mode,
+            llm_args=self._llm_args,
+            tool_choice=self._tool_choice,
+            internal_iterations=self._internal_iterations,
+            env_errors_before_transfer=self._env_errors_before_transfer,
+            approval_timeout_seconds=self._approval_timeout_seconds,
         )
 
     def set_seed(self, seed: int) -> None:
@@ -377,6 +405,12 @@ class CareAgentTau2Agent(HalfDuplexAgent):
             counters=Counters(),
             usage=Usage(),
         )
+        if self._recorder is not None:
+            writer = self._recorder.for_session(agent_state.session_id)
+            machine = self._make_machine(writer)
+            with self._sessions_lock:
+                self._sessions[agent_state.session_id] = (machine, writer, agent_state)
+            self._session_started(writer, agent_state)
         return Tau2AgentState(agent_state=agent_state)
 
     def generate_next_message(
@@ -385,9 +419,108 @@ class CareAgentTau2Agent(HalfDuplexAgent):
         """Turn one customer or tool message into the next assistant message."""
         if not isinstance(state, Tau2AgentState):
             raise AgentError(f"expected Tau2AgentState, got {type(state).__name__!r}")
+        agent_state = state.agent_state
         observation = _observation_from_tau2(message)
-        result = self._machine.step(state.agent_state, observation)
-        return _to_tau2_message(result, state.agent_state), state
+        machine, writer, created = self._machine_for(agent_state)
+        if created and writer is not None:
+            self._session_started(writer, agent_state)
+        result = machine.step(agent_state, observation)
+        if isinstance(result, Fail):
+            self._close_session(agent_state, reason="error")
+        elif isinstance(result, Respond) and result.end_session:
+            self._close_session(agent_state, reason="transfer")
+        return _to_tau2_message(result, agent_state), state
+
+    def _machine_for(
+        self, agent_state: AgentState
+    ) -> tuple[ReActMachine, JsonlTraceWriter | None, bool]:
+        """Return the machine and writer of one session, creating them if needed."""
+        if self._recorder is None:
+            return self._machine, None, False
+        session_id = agent_state.session_id
+        with self._sessions_lock:
+            entry = self._sessions.get(session_id)
+            if entry is not None:
+                return entry[0], entry[1], False
+            writer = self._recorder.for_session(session_id)
+            machine = self._make_machine(writer)
+            self._sessions[session_id] = (machine, writer, agent_state)
+            return machine, writer, True
+
+    def _session_started_payload(self, agent_state: AgentState) -> dict[str, Any]:
+        """Everything replay needs to rebuild this session from scratch."""
+        return {
+            "prompt_version": self._prompts.version,
+            "domain": self.domain,
+            "model": self._model,
+            "react_mode": self._react_mode,
+            "tool_choice": self._tool_choice,
+            "llm_args": dict(self._llm_args) if self._llm_args is not None else {},
+            "limits": {
+                "internal_iterations": self._internal_iterations,
+                "env_errors_before_transfer": self._env_errors_before_transfer,
+                "approval_timeout_seconds": self._approval_timeout_seconds,
+            },
+            "redacted": self._recorder.redact_pii if self._recorder is not None else True,
+            "state": agent_state.to_json(),
+            "prompts": {
+                "version": self._prompts.version,
+                "policy": self._prompts.policy,
+                "tools": [spec.model_dump(mode="json") for spec in self._prompts.tools.values()],
+            },
+        }
+
+    def _session_started(self, writer: JsonlTraceWriter, agent_state: AgentState) -> None:
+        writer.emit(
+            TraceEvent(
+                type="session.started",
+                step=agent_state.step,
+                payload=self._session_started_payload(agent_state),
+            )
+        )
+
+    def _emit_session_ended(
+        self, writer: JsonlTraceWriter, agent_state: AgentState, *, reason: str
+    ) -> None:
+        writer.emit(
+            TraceEvent(
+                type="session.ended",
+                step=agent_state.step,
+                payload={
+                    "reason": reason,
+                    "usage": agent_state.usage.model_dump(mode="json"),
+                    "counters": agent_state.counters.model_dump(mode="json"),
+                },
+            )
+        )
+
+    def _close_session(self, agent_state: AgentState, *, reason: str) -> bool:
+        """Emit session.ended and close the writer once for an open session."""
+        with self._sessions_lock:
+            entry = self._sessions.pop(agent_state.session_id, None)
+        if entry is None:
+            return False
+        _, writer, stored_state = entry
+        self._emit_session_ended(writer, stored_state, reason=reason)
+        writer.close()
+        return True
+
+    def end_session(self, state: Tau2AgentState, *, reason: str) -> None:
+        """Close the trace session opened for ``state`` (no-op when untraced)."""
+        if self._recorder is None or not isinstance(state, Tau2AgentState):
+            return
+        self._close_session(state.agent_state, reason=reason)
+
+    def close_open_sessions(self, *, reason: str) -> None:
+        """Close every session that is still open (idempotent)."""
+        if self._recorder is None:
+            return
+        with self._sessions_lock:
+            entries = list(self._sessions.values())
+            self._sessions.clear()
+        for _, writer, stored_state in entries:
+            self._emit_session_ended(writer, stored_state, reason=reason)
+            writer.close()
 
 
 def make_agent_factory(
@@ -399,7 +532,7 @@ def make_agent_factory(
     output_guard: OutputGuardPort | None = None,
     approvals: ApprovalPort | None = None,
     approval_policy: ApprovalPolicyPort | None = None,
-    trace: TracePort | None = None,
+    trace: TracePort | TraceRecorder | None = None,
     clock: Clock | None = None,
     domain_config: DomainConfig | None = None,
     react_mode: Literal["single_call", "two_call"] = "single_call",
@@ -408,6 +541,7 @@ def make_agent_factory(
     internal_iterations: int = 6,
     env_errors_before_transfer: int = 8,
     approval_timeout_seconds: int = 900,
+    created: list[CareAgentTau2Agent] | None = None,
 ) -> Callable[..., CareAgentTau2Agent]:
     """Build a τ-bench agent factory bound to one domain and one LLM.
 
@@ -418,7 +552,7 @@ def make_agent_factory(
 
     def factory(tools: Any, domain_policy: str, **kwargs: Any) -> CareAgentTau2Agent:
         del kwargs
-        return CareAgentTau2Agent(
+        agent = CareAgentTau2Agent(
             tools=list(tools),
             domain_policy=domain_policy,
             domain=domain,
@@ -438,5 +572,8 @@ def make_agent_factory(
             env_errors_before_transfer=env_errors_before_transfer,
             approval_timeout_seconds=approval_timeout_seconds,
         )
+        if created is not None:
+            created.append(agent)
+        return agent
 
     return factory

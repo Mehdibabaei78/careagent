@@ -21,7 +21,7 @@ from tau2.runner.batch import run_domain
 from tau2.user.user_simulator import UserState
 from tau2.user.user_simulator_base import STOP, HalfDuplexUser
 
-from careagent.adapters.tau2.adapter import make_agent_factory
+from careagent.adapters.tau2.adapter import CareAgentTau2Agent, make_agent_factory
 from careagent.config import DomainConfig
 from careagent.core.ports import (
     ApprovalPolicyPort,
@@ -32,6 +32,7 @@ from careagent.core.ports import (
     OutputGuardPort,
     TracePort,
 )
+from careagent.trace.writer import TraceRecorder
 
 
 def unique_agent_name(domain: str) -> str:
@@ -53,7 +54,7 @@ def register_agent(
     output_guard: OutputGuardPort | None = None,
     approvals: ApprovalPort | None = None,
     approval_policy: ApprovalPolicyPort | None = None,
-    trace: TracePort | None = None,
+    trace: TracePort | TraceRecorder | None = None,
     clock: Clock | None = None,
     domain_config: DomainConfig | None = None,
     react_mode: Literal["single_call", "two_call"] = "single_call",
@@ -63,6 +64,7 @@ def register_agent(
     env_errors_before_transfer: int = 8,
     approval_timeout_seconds: int = 900,
     agent_name: str | None = None,
+    created: list[CareAgentTau2Agent] | None = None,
 ) -> str:
     """Register a CareAgent factory under a unique τ-bench name and return it."""
     name = agent_name or unique_agent_name(domain)
@@ -83,9 +85,16 @@ def register_agent(
         internal_iterations=internal_iterations,
         env_errors_before_transfer=env_errors_before_transfer,
         approval_timeout_seconds=approval_timeout_seconds,
+        created=created,
     )
     registry.register_agent_factory(factory, name=name)
     return name
+
+
+def close_agents(agents: Sequence[CareAgentTau2Agent], *, reason: str) -> None:
+    """Close every still-open trace session of the agents built for a run."""
+    for agent in agents:
+        agent.close_open_sessions(reason=reason)
 
 
 def make_scripted_user(messages: Sequence[str]) -> type[HalfDuplexUser[Any]]:

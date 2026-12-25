@@ -25,7 +25,8 @@ from careagent.adapters.tau2.adapter import CareAgentTau2Agent
 from careagent.chat import ChatError
 from careagent.config import DomainConfig
 from careagent.core.errors import CareAgentError
-from careagent.core.ports import LLMPort
+from careagent.core.ports import Clock, LLMPort, TracePort
+from careagent.trace.writer import TraceRecorder
 
 DEFAULT_GREETING = "Hi! How can I help you today?"
 MAX_TOOL_ROUNDS = 20
@@ -228,6 +229,10 @@ class Tau2ChatSession:
         content = reply.content
         return content if isinstance(content, str) else ""
 
+    def close(self) -> None:
+        """Close the agent's trace session, if one is open (idempotent)."""
+        self._agent.end_session(self._state, reason="closed")
+
 
 def build_chat_session(
     domain: str,
@@ -238,6 +243,8 @@ def build_chat_session(
     tool_choice: str = "required",
     llm_args: Mapping[str, Any] | None = None,
     domain_config: DomainConfig | None = None,
+    trace: TracePort | TraceRecorder | None = None,
+    clock: Clock | None = None,
 ) -> Tau2ChatSession:
     """Build a chat session for one domain, optionally seeded with a task."""
     task = get_task(domain, task_id) if task_id is not None else None
@@ -251,6 +258,8 @@ def build_chat_session(
         tool_choice=tool_choice,
         llm_args=llm_args,
         domain_config=domain_config,
+        trace=trace,
+        clock=clock,
     )
     greeting = _greeting_for(task)
     return Tau2ChatSession(domain, env, agent, greeting, task)

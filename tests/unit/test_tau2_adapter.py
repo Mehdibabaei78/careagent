@@ -286,6 +286,7 @@ def test_first_turn_binds_policy_and_injects_thought() -> None:
 
 
 def test_generate_next_message_text_carries_correlation_and_usage() -> None:
+    """FR-O5: emitted messages carry raw_data.careagent with session_id and step."""
     usage = Usage(input_tokens=12, output_tokens=4, cost_usd=0.002)
     agent, _ = _agent([say("All set.", usage=usage)])
     state = agent.get_init_state()
@@ -329,6 +330,7 @@ def test_generate_next_message_tool_call_strips_thought() -> None:
 
 
 def test_two_call_mode_sums_usage_and_keeps_prompt_identical() -> None:
+    """FR-O4: usage and cost of one emitted message are summed over its internal LLM calls."""
     first = Usage(input_tokens=10, output_tokens=2, cost_usd=0.01)
     second = Usage(input_tokens=20, output_tokens=5, cost_usd=0.02)
     agent, llm = _agent(

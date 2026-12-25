@@ -639,6 +639,15 @@ class ReActMachine:
                 "latency_ms": usage.latency_ms,
                 "finish_reason": reply.finish_reason,
                 "retries": reply.retries,
+                "content": reply.content,
+                "tool_calls": [
+                    {
+                        "call_id": call.call_id,
+                        "name": call.name,
+                        "arguments": call.arguments,
+                    }
+                    for call in reply.tool_calls
+                ],
             },
         )
         return reply

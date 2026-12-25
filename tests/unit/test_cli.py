@@ -121,18 +121,6 @@ def test_bench_help_snapshot() -> None:
             ["bench", "report", "--results", "results.json"],
             "bench report arrives in Phase 5; not available yet.",
         ),
-        (["trace", "list"], "trace list arrives in Phase 2; not available yet."),
-        (
-            ["trace", "list", "--run", "run-1"],
-            "trace list arrives in Phase 2; not available yet.",
-        ),
-        (["trace", "show", "s1"], "trace show arrives in Phase 2; not available yet."),
-        (["trace", "stats"], "trace stats arrives in Phase 2; not available yet."),
-        (
-            ["trace", "stats", "--run", "run-1"],
-            "trace stats arrives in Phase 2; not available yet.",
-        ),
-        (["trace", "replay", "f.jsonl"], "trace replay arrives in Phase 2; not available yet."),
         (["approvals", "list"], "approvals list arrives in Phase 4; not available yet."),
         (
             ["approvals", "list", "--all"],

@@ -1,0 +1,11 @@
+Sessions: 2
+Runs: 1
+Steps: 3
+Events: 20
+LLM calls: 3
+Tokens: 430 input, 75 output, 10 cached
+Cost: $0.005700
+Blocked actions: 1
+Errors: 1
+Limits reached: 1
+Models: gpt-eval, gpt-test

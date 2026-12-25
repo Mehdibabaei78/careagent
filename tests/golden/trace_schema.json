@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "event_types": [
+    "session.started",
+    "observation.received",
+    "llm.completed",
+    "llm.retried",
+    "react.thought",
+    "react.missing_thought",
+    "react.extra_calls_dropped",
+    "action.proposed",
+    "guardrail.evaluated",
+    "guardrail.flagged",
+    "guardrail.error",
+    "evidence.requested",
+    "confirmation.judged",
+    "approval.requested",
+    "approval.shadowed",
+    "approval.decided",
+    "action.emitted",
+    "message.emitted",
+    "handoff.created",
+    "limit.reached",
+    "error.raised",
+    "session.ended"
+  ],
+  "envelope": [
+    {
+      "name": "v",
+      "required": false
+    },
+    {
+      "name": "ts",
+      "required": true
+    },
+    {
+      "name": "seq",
+      "required": true
+    },
+    {
+      "name": "run_id",
+      "required": true
+    },
+    {
+      "name": "session_id",
+      "required": true
+    },
+    {
+      "name": "step",
+      "required": true
+    },
+    {
+      "name": "span_id",
+      "required": true
+    },
+    {
+      "name": "parent_span_id",
+      "required": false
+    },
+    {
+      "name": "type",
+      "required": true
+    },
+    {
+      "name": "payload",
+      "required": true
+    }
+  ]
+}

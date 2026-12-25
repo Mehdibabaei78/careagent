@@ -2,7 +2,7 @@
 
 ## Current phase
 
-**Phase 1 — ReAct loop: complete.** Next: Phase 2 — Observability.
+**Phase 2 — Observability: complete.** Next: Phase 3 — Guardrails.
 
 ## Checklist
 
@@ -39,9 +39,32 @@
       (FR-I2, including telecom `/tools` + `/do`). Tests use `FakeLLM` and no API key, so no
       live (paid) call was made in this phase.
 
+### Phase 2
+
+- [x] T2.1 `trace/events.py` and `trace/writer.py`: append-only JSONL, one file per session
+      under `runs/<run_id>/traces/`, safe filenames, flush per event (FR-O1, FR-O2, NFR-6).
+- [x] T2.2 Writer failure handling: a write error increments a counter, warns once and never
+      crashes the session (FR-O9).
+- [x] T2.3 Usage and cost aggregation per step; unknown cost is `null` and never `0`; two
+      internal LLM calls behind one emitted message sum usage and cost; emitted messages carry
+      `raw_data.careagent` with `session_id` and `step` (FR-O3, FR-O4, FR-O5).
+- [x] T2.4 `trace/redact.py`: email, phone, date of birth, address and card digits redacted
+      when `trace.redact_pii` is true (default); API keys always redacted (FR-O6).
+- [x] T2.5 `trace/reader.py`, `trace/render.py`, golden files and `careagent trace
+      list/show/stats` (FR-O7); blocked calls are marked in `show`.
+- [x] T2.6 `trace/replay.py` and `careagent trace replay <file>`: re-runs the core with the
+      recorded replies and observations, fails on the first difference, requires an unredacted
+      trace (FR-O8).
+- [x] T2.7 `trace/otel.py` (`careagent[otel]` extra): `invoke_agent careagent`,
+      `chat {model}` and `execute_tool {tool}` spans; export failures are counted, not
+      raised; message content only with an explicit flag (FR-O10).
+- [x] Prompt version `system-prompt-d1-v1` recorded in every trace and report (SPEC D.1).
+- [x] Tests: `tests/unit/test_trace_{events,writer,redact,reader,render,replay,otel}.py`,
+      golden snapshots under `tests/golden/`; all offline, no API key or network.
+
 ### Later phases
 
-- [ ] Phase 2 — Observability
+- [x] Phase 2 — Observability
 - [ ] Phase 3 — Guardrails
 - [ ] Phase 4 — Human-in-the-loop approval
 - [ ] Phase 5 — Benchmark
@@ -87,6 +110,34 @@ uv run pytest -q tests/e2e                           -> 4 passed (exit 0)
 Gate 1's two offline e2e runs pass: mock `create_task_1` and airline task `1` both reach reward
 `1.0` with every `*_API_KEY` removed. No live LLM or benchmark call was made in this phase.
 
+## Last gate output (Phase 2)
+
+Environment: Python 3.12 (uv), `uv run` from the repo root, Windows; every `*_API_KEY`
+removed; `uv sync --frozen --extra otel` installed for the OTel tests.
+
+```text
+uv run ruff check .                                   -> All checks passed! (exit 0)
+uv run ruff format --check .                          -> 56 files already formatted (exit 0)
+uv run mypy --strict src                              -> Success: no issues found in 27 source files (exit 0)
+uv run pytest -o addopts="" -q                        -> 430 passed, 1 warning in 35.06s (exit 0)
+uv run pytest -o addopts="" -q tests/e2e              -> 4 passed, 1 warning in 10.44s (exit 0)
+uv run python scripts/check_traceability.py --phase 2 -> Traceability OK for phase 2: 29 requirement IDs covered. (exit 0)
+```
+
+Gate 2 (offline airline e2e with `TraceRecorder(runs_dir="runs", redact_pii=False)`, no API
+keys):
+
+```text
+run 20261225T203339Z-d09b19a9, session 55846ed4b7114810a5112d15508e95e7
+reward 1.0, termination USER_STOP, 19 trace events
+trace file: runs/20261225T203339Z-d09b19a9/traces/55846ed4b7114810a5112d15508e95e7.jsonl
+uv run careagent trace show 55846ed4b7114810a5112d15508e95e7 -> readable timeline, exit 0
+uv run careagent trace replay runs/20261225T203339Z-d09b19a9/traces/55846ed4b7114810a5112d15508e95e7.jsonl
+  -> replay OK: session 55846ed4b7114810a5112d15508e95e7, 3 steps, 3 emitted actions matched (exit 0)
+```
+
+No live LLM or benchmark call was made in this phase.
+
 ## Spec issues
 
 None.
@@ -129,3 +180,23 @@ None.
 - **Chat test module names.** `tests/unit/test_chat.py` tests the env-agnostic loop and
   `tests/integration/test_tau2_chat.py` tests the τ-bench session, because test directories have
   no `__init__.py` and duplicate basenames collide during collection.
+- **Trace write-error counting.** `JsonlTraceWriter` owns its own counter; `TraceRecorder`
+  counts a failed session write through the `on_error` callback once and returns only
+  `_recorder_errors`, so a failure is never double-counted. The writer still accepts a public
+  `on_error` hook for callers that want their own callback.
+- **Redaction ranges and keys.** Phone numbers match 10–15 digits, card numbers 13–19 digits;
+  a 20-digit reference stays untouched, while a 12-digit value is treated as a phone number.
+  Mapping keys are coerced with `str()` before redaction so non-string keys cannot break the
+  payload walk; secret-named keys are replaced wholesale, and PII-named keys only when
+  `pii=True`.
+- **Replay needs an unredacted trace.** Replay feeds recorded observations and arguments back
+  into the core, so it refuses traces marked `redacted=True` and explains why (FR-O8).
+  Benchmark runs therefore use `redact_pii=False`, which is safe on synthetic τ-bench data.
+- **OpenTelemetry stays isolated.** OTel imports are lazy inside `trace/otel.py` only; the
+  rest of `core/guard/hitl/trace` never imports the OTel SDK, so the base install works
+  without the `otel` extra and reports an actionable error if asked to trace without it.
+- **Traceability for adapter requirements.** FR-O4 and FR-O5 are implemented in the τ-bench
+  adapter, so their traceability docstrings live on the existing adapter tests
+  (`test_two_call_mode_sums_usage_and_keeps_prompt_identical` and
+  `test_generate_next_message_text_carries_correlation_and_usage`) rather than in a new file.
+

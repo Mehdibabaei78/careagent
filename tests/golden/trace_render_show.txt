@@ -1,0 +1,24 @@
+Session: sess-demo-1
+Run: run-demo-1
+Model: gpt-test
+Prompt: system-prompt-d1-v1
+Steps: 1
+Events: 16
+
+[step  0] session.started       domain=airline model=gpt-test prompt=system-prompt-d1-v1 redacted=False
+[step  0] observation.received  observation=customer_said text="Hi, I need to cancel reservation Q69X3R."
+[step  0] llm.completed         stage=react model=gpt-test tokens=120in/30out/0cached cost=$0.001200 latency=850ms finish=tool_calls retries=0 text="I will look up the customer first." calls=[get_user_details]
+[step  0] react.thought         tool=get_user_details thought="Identify the customer."
+[step  0] action.proposed       call=call_1 tool=get_user_details arguments={"user_id":"raj_sanchez_7340","thought":"Identify the customer."}
+[step  0] guardrail.evaluated   stage=action tool=get_user_details verdict=allow
+[step  0] action.emitted        call=call_1 tool=get_user_details arguments={"user_id":"raj_sanchez_7340"} origin=agent
+[step  1] observation.received  observation=tool_returned call=call_1 tool=get_user_details content="{\"name\":\"Raj Sanchez\"}"
+[step  1] llm.completed         stage=react model=gpt-test tokens=150in/25out/10cached cost=$0.002000 latency=600ms finish=tool_calls retries=0 calls=[cancel_reservation]
+[step  1] react.thought         tool=cancel_reservation thought="Cancel the reservation."
+[step  1] action.proposed       call=call_2 tool=cancel_reservation arguments={"reservation_id":"Q69X3R","thought":"Cancel the reservation."}
+[step  1] guardrail.evaluated   BLOCKED stage=action tool=cancel_reservation rule=no-cancel-flown reason="The ticket has already been flown." next=explain  BLOCKED
+[step  1] llm.completed         stage=react model=gpt-test tokens=160in/20out/0cached cost=$0.002500 latency=700ms finish=tool_calls retries=1 calls=[respond_to_user]
+[step  1] react.thought         tool=respond_to_user thought="Explain the policy."
+[step  1] message.emitted       call=call_3 message="I'm sorry, but this reservation cannot be cancelled." end_session=True
+[step  1] session.ended         reason=transfer
+  step 1 total: calls=2 input=310 output=45 cached=10 cost=$0.004500

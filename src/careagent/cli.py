@@ -197,7 +197,12 @@ def _build_chat_session(
 ) -> ChatSession:
     """Create the environment-backed chat session (lazy import)."""
     from careagent.adapters.tau2.chat import build_chat_session
+    from careagent.trace.writer import TraceRecorder
 
+    recorder = TraceRecorder(
+        runs_dir=config.trace.dir,
+        redact_pii=config.trace.redact_pii,
+    )
     return build_chat_session(
         domain,
         llm,
@@ -205,6 +210,7 @@ def _build_chat_session(
         model=config.llm.model or "fake",
         tool_choice=config.llm.tool_choice,
         llm_args=config.llm.args,
+        trace=recorder,
     )
 
 
@@ -309,15 +315,31 @@ def trace_list(
     run: str | None = typer.Option(None, "--run", help="Limit to one run id."),
 ) -> None:
     """List recorded sessions."""
-    del run
-    _not_yet("trace list", 2)
+    from careagent.trace.reader import list_sessions
+    from careagent.trace.render import render_list
+
+    try:
+        sessions = list_sessions("runs", run=run)
+    except (FileNotFoundError, ValueError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(render_list(sessions))
 
 
 @trace_app.command("show")
 def trace_show(target: str = typer.Argument(..., help="Session id or trace file.")) -> None:
     """Show one session trace."""
-    del target
-    _not_yet("trace show", 2)
+    from careagent.trace.reader import read_records, resolve_trace_target, summarize_session
+    from careagent.trace.render import render_show
+
+    try:
+        path = resolve_trace_target(target, "runs")
+        records = read_records(path)
+        summary = summarize_session(path)
+    except (FileNotFoundError, ValueError, ConfigError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(render_show(records, summary=summary))
 
 
 @trace_app.command("stats")
@@ -325,15 +347,31 @@ def trace_stats(
     run: str | None = typer.Option(None, "--run", help="Limit to one run id."),
 ) -> None:
     """Show aggregate trace statistics."""
-    del run
-    _not_yet("trace stats", 2)
+    from careagent.trace.reader import list_sessions
+    from careagent.trace.render import compute_stats, render_stats
+
+    try:
+        sessions = list_sessions("runs", run=run)
+    except (FileNotFoundError, ValueError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(render_stats(compute_stats(sessions)))
 
 
 @trace_app.command("replay")
 def trace_replay(file: str = typer.Argument(..., help="Trace file to replay.")) -> None:
     """Replay a recorded trace and check it is reproducible."""
-    del file
-    _not_yet("trace replay", 2)
+    from careagent.trace.replay import ReplayError, replay_trace
+
+    try:
+        report = replay_trace(file)
+    except (ReplayError, FileNotFoundError, ValueError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(
+        f"replay OK: session {report.session_id}, {report.steps} steps, "
+        f"{report.emissions} emitted actions matched"
+    )
 
 
 @approvals_app.command("list")

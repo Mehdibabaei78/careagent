@@ -65,26 +65,31 @@ def run_chat(
 ) -> None:
     """Drive one interactive session until the user quits or input ends."""
     write(session.intro())
-    while True:
-        line = read_line(PROMPT)
-        if line is None:
-            return
-        text = line.strip()
-        if not text:
-            continue
-        if text in QUIT_COMMANDS:
-            return
-        try:
-            if text == "/help":
-                write(HELP_TEXT)
-            elif text == "/tools":
-                write(session.list_tools())
-            elif text == "/do" or text.startswith("/do "):
-                name, arguments = parse_do(text)
-                write(session.run_tool(name, arguments))
-            elif text.startswith("/"):
-                write(f"unknown command {text.split()[0]!r}; type /help for commands")
-            else:
-                write(session.send(text))
-        except CareAgentError as exc:
-            write(f"error: {exc}")
+    try:
+        while True:
+            line = read_line(PROMPT)
+            if line is None:
+                return
+            text = line.strip()
+            if not text:
+                continue
+            if text in QUIT_COMMANDS:
+                return
+            try:
+                if text == "/help":
+                    write(HELP_TEXT)
+                elif text == "/tools":
+                    write(session.list_tools())
+                elif text == "/do" or text.startswith("/do "):
+                    name, arguments = parse_do(text)
+                    write(session.run_tool(name, arguments))
+                elif text.startswith("/"):
+                    write(f"unknown command {text.split()[0]!r}; type /help for commands")
+                else:
+                    write(session.send(text))
+            except CareAgentError as exc:
+                write(f"error: {exc}")
+    finally:
+        close = getattr(session, "close", None)
+        if callable(close):
+            close()
