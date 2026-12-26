@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}CareAgent console{% endblock %}</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 0; color: #1b1f23; background: #f6f8fa; }
+    header { background: #24292f; color: #fff; padding: .75rem 1.25rem; display: flex; gap: 1rem; align-items: center; }
+    header a { color: #fff; text-decoration: none; padding: .25rem .5rem; border-radius: 4px; }
+    header a.active { background: #57606a; }
+    main { max-width: 1100px; margin: 1.5rem auto; padding: 0 1rem; }
+    table { border-collapse: collapse; width: 100%; margin: .75rem 0; background: #fff; font-size: .9rem; }
+    th, td { border: 1px solid #d0d7de; padding: .35rem .55rem; text-align: left; vertical-align: top; }
+    th { background: #eaeef2; }
+    pre { background: #fff; border: 1px solid #d0d7de; padding: .5rem; overflow-x: auto; white-space: pre-wrap; }
+    .card { background: #fff; border: 1px solid #d0d7de; border-radius: 6px; padding: 1rem; margin: .75rem 0; }
+    .error { background: #ffebe9; border: 1px solid #cf222e; padding: .5rem .75rem; border-radius: 4px; }
+    .muted { color: #57606a; font-size: .85rem; }
+    button { cursor: pointer; padding: .3rem .7rem; }
+    textarea { width: 100%; min-height: 3.5rem; }
+    input[type=text], select { padding: .3rem; }
+    .msg-customer { background: #ddf4ff; }
+    .msg-agent { background: #fff; }
+    .msg-command, .msg-error { background: #eaeef2; }
+  </style>
+  <script src="/static/htmx.min.js"></script>
+</head>
+<body>
+<header>
+  <strong>CareAgent</strong>
+  <a href="/chat" class="{% if active == 'chat' %}active{% endif %}">Chat</a>
+  <a href="/approvals" class="{% if active == 'approvals' %}active{% endif %}">Approvals</a>
+  <a href="/traces" class="{% if active == 'traces' %}active{% endif %}">Traces</a>
+  <a href="/reports" class="{% if active == 'reports' %}active{% endif %}">Reports</a>
+</header>
+<main>
+{% block content %}{% endblock %}
+</main>
+</body>
+</html>

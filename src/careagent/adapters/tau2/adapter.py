@@ -61,10 +61,12 @@ from careagent.core.ports import (
     ApprovalPort,
     Clock,
     GuardPort,
+    HandoffPort,
     LLMPort,
     NoApprovalPolicy,
     NullTrace,
     OutputGuardPort,
+    StateStorePort,
     SystemClock,
     TracePort,
 )
@@ -331,6 +333,11 @@ class CareAgentTau2Agent(HalfDuplexAgent):
         internal_iterations: int = 6,
         env_errors_before_transfer: int = 8,
         approval_timeout_seconds: int = 900,
+        llm_calls_per_session: int = 60,
+        minutes_per_session: int = 15,
+        usd_per_session: float = 1.0,
+        handoff: HandoffPort | None = None,
+        state_store: StateStorePort | None = None,
     ) -> None:
         super().__init__(tools, domain_policy)
         self.domain = domain
@@ -355,6 +362,11 @@ class CareAgentTau2Agent(HalfDuplexAgent):
         self._internal_iterations = internal_iterations
         self._env_errors_before_transfer = env_errors_before_transfer
         self._approval_timeout_seconds = approval_timeout_seconds
+        self._llm_calls_per_session = llm_calls_per_session
+        self._minutes_per_session = minutes_per_session
+        self._usd_per_session = usd_per_session
+        self._handoff = handoff
+        self._state_store = state_store
         self._recorder: TraceRecorder | None = trace if isinstance(trace, TraceRecorder) else None
         trace_port: TracePort = (
             NullTrace() if trace is None or isinstance(trace, TraceRecorder) else trace
@@ -381,6 +393,11 @@ class CareAgentTau2Agent(HalfDuplexAgent):
             internal_iterations=self._internal_iterations,
             env_errors_before_transfer=self._env_errors_before_transfer,
             approval_timeout_seconds=self._approval_timeout_seconds,
+            llm_calls_per_session=self._llm_calls_per_session,
+            minutes_per_session=self._minutes_per_session,
+            usd_per_session=self._usd_per_session,
+            handoff=self._handoff,
+            state_store=self._state_store,
         )
 
     def set_seed(self, seed: int) -> None:
@@ -460,7 +477,13 @@ class CareAgentTau2Agent(HalfDuplexAgent):
                 "internal_iterations": self._internal_iterations,
                 "env_errors_before_transfer": self._env_errors_before_transfer,
                 "approval_timeout_seconds": self._approval_timeout_seconds,
+                "llm_calls_per_session": self._llm_calls_per_session,
+                "minutes_per_session": self._minutes_per_session,
+                "usd_per_session": self._usd_per_session,
             },
+            "guard_mode": "off" if isinstance(self._guard, AllowAllGuard) else "on",
+            "hitl_mode": getattr(self._approvals, "mode", None),
+            "approval_policy": type(self._approval_policy).__name__,
             "redacted": self._recorder.redact_pii if self._recorder is not None else True,
             "state": agent_state.to_json(),
             "prompts": {
@@ -541,6 +564,11 @@ def make_agent_factory(
     internal_iterations: int = 6,
     env_errors_before_transfer: int = 8,
     approval_timeout_seconds: int = 900,
+    llm_calls_per_session: int = 60,
+    minutes_per_session: int = 15,
+    usd_per_session: float = 1.0,
+    handoff: HandoffPort | None = None,
+    state_store: StateStorePort | None = None,
     created: list[CareAgentTau2Agent] | None = None,
 ) -> Callable[..., CareAgentTau2Agent]:
     """Build a τ-bench agent factory bound to one domain and one LLM.
@@ -571,6 +599,11 @@ def make_agent_factory(
             internal_iterations=internal_iterations,
             env_errors_before_transfer=env_errors_before_transfer,
             approval_timeout_seconds=approval_timeout_seconds,
+            llm_calls_per_session=llm_calls_per_session,
+            minutes_per_session=minutes_per_session,
+            usd_per_session=usd_per_session,
+            handoff=handoff,
+            state_store=state_store,
         )
         if created is not None:
             created.append(agent)

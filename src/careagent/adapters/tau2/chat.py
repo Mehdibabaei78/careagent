@@ -9,7 +9,8 @@ and ``/do`` runs one directly against the environment.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from pathlib import Path
 from typing import Any
 
 from tau2.agent.base_agent import AgentError
@@ -21,12 +22,16 @@ from tau2.data_model.message import (
 from tau2.registry import registry
 from tau2.runner.helpers import get_tasks
 
-from careagent.adapters.tau2.adapter import CareAgentTau2Agent
+from careagent.adapters.tau2.adapter import CareAgentTau2Agent, tool_spec_from_tau2
 from careagent.chat import ChatError
-from careagent.config import DomainConfig
+from careagent.config import DOMAINS_DIR, AppConfig, DomainConfig, load_domain_config
 from careagent.core.errors import CareAgentError
-from careagent.core.ports import Clock, LLMPort, TracePort
-from careagent.trace.writer import TraceRecorder
+from careagent.core.ports import Clock, LLMPort, SystemClock, TracePort
+from careagent.hitl.gateway import ApprovalGateway, EditRefused, Prompter, RefusalHandler
+from careagent.hitl.handoff import FileHandoffStore
+from careagent.hitl.store import ApprovalStore
+from careagent.trace.writer import TraceRecorder, safe_session_filename
+from careagent.wiring import build_guard, build_output_guard, build_risk_policy, tool_kinds
 
 DEFAULT_GREETING = "Hi! How can I help you today?"
 MAX_TOOL_ROUNDS = 20
@@ -234,6 +239,15 @@ class Tau2ChatSession:
         self._agent.end_session(self._state, reason="closed")
 
 
+def _resolve_domain_config(domain: str, domain_config: DomainConfig | None) -> DomainConfig:
+    if domain_config is not None:
+        return domain_config
+    candidate = DOMAINS_DIR / f"{domain}.yaml"
+    if candidate.is_file():
+        return load_domain_config(domain, candidate)
+    return DomainConfig(domain=domain)
+
+
 def build_chat_session(
     domain: str,
     llm: LLMPort,
@@ -245,10 +259,68 @@ def build_chat_session(
     domain_config: DomainConfig | None = None,
     trace: TracePort | TraceRecorder | None = None,
     clock: Clock | None = None,
+    app_config: AppConfig | None = None,
+    prompter: Prompter | None = None,
+    refusal_handler: Callable[[EditRefused], None] | RefusalHandler | None = None,
 ) -> Tau2ChatSession:
     """Build a chat session for one domain, optionally seeded with a task."""
     task = get_task(domain, task_id) if task_id is not None else None
     env = build_environment(domain, task)
+    resolved_clock: Clock = clock if clock is not None else SystemClock()
+    guard: Any = None
+    output_guard: Any = None
+    approval_policy: Any = None
+    approvals: Any = None
+    handoff: Any = None
+    state_store: Any = None
+    limits: dict[str, Any] = {}
+    if app_config is not None:
+        config = _resolve_domain_config(domain, domain_config)
+        specs = [tool_spec_from_tau2(tool, config) for tool in env.get_tools()]
+        guard = build_guard(
+            domain=domain,
+            domain_config=config,
+            tool_specs=specs,
+            app_config=app_config,
+            complete=llm.complete,
+            model=model,
+            policy=env.get_policy(),
+            clock=resolved_clock,
+        )
+        output_guard = build_output_guard(specs)
+        approval_policy = build_risk_policy(config, app_config)
+        store = ApprovalStore(Path(app_config.trace.dir) / "approvals.sqlite3")
+        mode = app_config.hitl.mode or "prompt"
+        approvals = ApprovalGateway(
+            store=store,
+            mode=mode,
+            clock=resolved_clock,
+            timeout_seconds=app_config.hitl.timeout_seconds,
+            guard=guard,
+            prompter=prompter,
+            refusal_handler=refusal_handler,
+        )
+
+        def _trace_link(state: Any) -> str | None:
+            if isinstance(trace, TraceRecorder):
+                name = safe_session_filename(str(state.session_id))
+                return str(trace.traces_dir / f"{name}.jsonl")
+            return None
+
+        handoff = FileHandoffStore(
+            Path(app_config.trace.dir) / "handoffs",
+            tool_kinds=tool_kinds(specs),
+            clock=resolved_clock,
+            trace_link=_trace_link,
+        )
+        state_store = store
+        limits = {
+            "internal_iterations": app_config.limits.internal_iterations,
+            "env_errors_before_transfer": app_config.limits.env_errors_before_transfer,
+            "llm_calls_per_session": app_config.limits.llm_calls_per_session,
+            "minutes_per_session": app_config.limits.minutes_per_session,
+            "usd_per_session": app_config.limits.usd_per_session,
+        }
     agent = CareAgentTau2Agent(
         tools=list(env.get_tools()),
         domain_policy=env.get_policy(),
@@ -259,7 +331,17 @@ def build_chat_session(
         llm_args=llm_args,
         domain_config=domain_config,
         trace=trace,
-        clock=clock,
+        clock=resolved_clock,
+        guard=guard,
+        output_guard=output_guard,
+        approvals=approvals,
+        approval_policy=approval_policy,
+        handoff=handoff,
+        state_store=state_store,
+        approval_timeout_seconds=(
+            app_config.hitl.timeout_seconds if app_config is not None else 900
+        ),
+        **limits,
     )
     greeting = _greeting_for(task)
     return Tau2ChatSession(domain, env, agent, greeting, task)

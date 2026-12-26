@@ -12,7 +12,7 @@ import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, NoReturn
+from typing import Any, Literal
 
 import typer
 
@@ -144,11 +144,6 @@ def format_doctor(checks: list[DoctorCheck]) -> str:
     return "\n".join(f"{check.status:<4} {check.name:<{width}}  {check.detail}" for check in checks)
 
 
-def _not_yet(command: str, phase: int) -> NoReturn:
-    typer.echo(f"{command} arrives in Phase {phase}; not available yet.", err=True)
-    raise typer.Exit(code=1)
-
-
 app = typer.Typer(
     no_args_is_help=True,
     add_completion=False,
@@ -211,7 +206,70 @@ def _build_chat_session(
         tool_choice=config.llm.tool_choice,
         llm_args=config.llm.args,
         trace=recorder,
+        app_config=config,
+        prompter=_prompt_approval,
+        refusal_handler=_report_edit_refusal,
     )
+
+
+def _prompt_approval(request: Any) -> Any:
+    """Inline reviewer prompt for chat prompt mode (FR-H2, FR-H3)."""
+    import json
+
+    from careagent.core.models import ApprovalDecision
+    from careagent.core.ports import SystemClock
+    from careagent.hitl.view import render_approval_request
+
+    typer.echo("")
+    typer.echo(render_approval_request(request, now=SystemClock().now()))
+    while True:
+        line = _read_line("Decision [approve/reject/edit] (reject): ")
+        if line is None:
+            return ApprovalDecision(
+                type="rejected", approval_id=request.approval_id, reason="no reviewer input"
+            )
+        choice = line.strip().lower()
+        if choice in ("", "r", "reject", "no"):
+            reason_line = _read_line("Reason (optional): ")
+            reason = (
+                reason_line.strip()
+                if reason_line is not None and reason_line.strip()
+                else "rejected by the reviewer"
+            )
+            return ApprovalDecision(type="rejected", approval_id=request.approval_id, reason=reason)
+        if choice in ("a", "approve", "yes"):
+            return ApprovalDecision(type="approved", approval_id=request.approval_id)
+        if choice in ("e", "edit"):
+            args_line = _read_line("Replacement arguments as JSON: ")
+            if args_line is None:
+                return ApprovalDecision(
+                    type="rejected", approval_id=request.approval_id, reason="no reviewer input"
+                )
+            try:
+                parsed = json.loads(args_line)
+            except json.JSONDecodeError as exc:
+                typer.echo(f"invalid JSON: {exc.msg}")
+                continue
+            if not isinstance(parsed, dict):
+                typer.echo("arguments must be a JSON object")
+                continue
+            reason_line = _read_line("Reason (optional): ")
+            edit_reason = (
+                reason_line.strip() if reason_line is not None and reason_line.strip() else None
+            )
+            return ApprovalDecision(
+                type="edited",
+                approval_id=request.approval_id,
+                arguments=parsed,
+                reason=edit_reason,
+            )
+        typer.echo("Please type approve, reject or edit.")
+
+
+def _report_edit_refusal(exc: Any) -> None:
+    """Show a refused edit to the reviewer; the request stays pending (FR-H4)."""
+    typer.echo(f"Edit refused by rule {exc.rule_id}: {exc.reason}")
+    typer.echo(f"Next: {exc.next}")
 
 
 def _read_line(prompt: str) -> str | None:
@@ -269,6 +327,15 @@ def chat(
     run_chat(session, read_line=_read_line, write=typer.echo)
 
 
+def _violation_provider(domain: str, results_file: Path) -> list[bool] | None:
+    """Policy-violation flags per simulation for the report (FR-B5)."""
+    if domain not in ("airline", "retail", "telecom"):
+        return None
+    from careagent.adapters.tau2.policy_replay import violation_flags_for_results
+
+    return violation_flags_for_results(domain, results_file)
+
+
 @bench_app.command("run")
 def bench_run(
     domain: str = typer.Option(..., "--domain", help="Domain to benchmark."),
@@ -277,10 +344,76 @@ def bench_run(
     trials: int = typer.Option(1, "--trials", min=1, help="Trials per task."),
     profile: str = typer.Option("dev", "--profile", help="official or dev."),
     yes: bool = typer.Option(False, "--yes", help="Confirm the printed cost estimate."),
+    seed: int | None = typer.Option(None, "--seed", help="Seed for tasks and trials."),
+    judge_model: str | None = typer.Option(
+        None, "--judge-model", help="Dev-profile NL-assertion judge model override."
+    ),
+    user_model: str | None = typer.Option(
+        None, "--user-model", help="Dev-profile user simulator model override."
+    ),
 ) -> None:
     """Run a benchmark through tau2 run_domain."""
-    del domain, variant, split, trials, profile, yes
-    _not_yet("bench run", 5)
+    from careagent.adapters.tau2.runner import count_tasks
+    from careagent.bench.budget import BudgetedLLM, RunBudget, confirm_run, estimate
+    from careagent.bench.report import render_markdown
+    from careagent.bench.variants import ALLOWED_SPLITS, run_benchmark, variant_config
+
+    try:
+        config = load_config()
+    except ConfigError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    try:
+        variant_config(variant)
+    except ValueError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    if profile not in ("official", "dev"):
+        typer.echo(f"Unknown profile {profile!r}; choose one of: official, dev.", err=True)
+        raise typer.Exit(code=1)
+    if split not in ALLOWED_SPLITS:
+        typer.echo(f"Unknown split {split!r}; choose one of: train, test, base.", err=True)
+        raise typer.Exit(code=1)
+    try:
+        task_count = count_tasks(domain, split)
+    except Exception as exc:
+        typer.echo(f"cannot load tasks for {domain!r}/{split!r}: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    cost_estimate = estimate(domain, task_count, trials, run_cap_usd=config.limits.usd_per_run)
+    typer.echo(cost_estimate.render())
+    if not yes:
+        confirmed = confirm_run(
+            cost_estimate.render(),
+            yes=False,
+            confirm=lambda _text: typer.confirm("Proceed with this paid run?", default=False),
+        )
+        if not confirmed:
+            typer.echo("Run cancelled: pass --yes or confirm interactively.", err=True)
+            raise typer.Exit(code=1)
+    if config.llm.model is None:
+        typer.echo("No model configured: set llm.model in config/default.yaml.", err=True)
+        raise typer.Exit(code=1)
+    budgeted = BudgetedLLM(_build_llm(config), RunBudget(config.limits.usd_per_run))
+    try:
+        report, run_dir = run_benchmark(
+            domain=domain,
+            variant_name=variant,
+            split=split,
+            trials=trials,
+            profile=profile,
+            config=config,
+            llm=budgeted,
+            agent_model=config.llm.model,
+            seed=seed,
+            judge_model=judge_model,
+            user_model=user_model,
+            violation_provider=_violation_provider,
+        )
+    except Exception as exc:
+        typer.echo(f"benchmark failed: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(render_markdown(report))
+    typer.echo(f"Report written to {run_dir / 'report.md'} and {run_dir / 'report.html'}")
 
 
 @bench_app.command("gold-check")
@@ -288,8 +421,12 @@ def bench_gold_check(
     domain: str | None = typer.Option(None, "--domain", help="Limit to one domain."),
 ) -> None:
     """Verify that guardrails never block gold write actions."""
-    del domain
-    _not_yet("bench gold-check", 3)
+    from careagent.adapters.tau2.policy_replay import gold_check, render_gold_report
+
+    report = gold_check(domain)
+    typer.echo(render_gold_report(report))
+    if not report.ok:
+        raise typer.Exit(code=1)
 
 
 @bench_app.command("replay")
@@ -297,8 +434,20 @@ def bench_replay(
     domain: str = typer.Option("airline", "--domain", help="Domain whose recorded runs to replay."),
 ) -> None:
     """Replay recorded runs to recompute policy violations."""
-    del domain
-    _not_yet("bench replay", 3)
+    from careagent.adapters.tau2.policy_replay import render_replay_report, replay_recorded_runs
+
+    try:
+        report = replay_recorded_runs(domain)
+    except FileNotFoundError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(render_replay_report(report))
+
+
+def _latest_results() -> Path | None:
+    """Most recently modified results.json under runs/, if any."""
+    candidates = sorted(Path("runs").glob("*/results.json"), key=lambda item: item.stat().st_mtime)
+    return candidates[-1] if candidates else None
 
 
 @bench_app.command("report")
@@ -306,8 +455,27 @@ def bench_report(
     results: str | None = typer.Option(None, "--results", help="Path to a results.json file."),
 ) -> None:
     """Render Markdown and HTML reports from results."""
-    del results
-    _not_yet("bench report", 5)
+    from careagent.bench.report import build_report_from_results, render_html, render_markdown
+
+    path = Path(results) if results is not None else _latest_results()
+    if path is None:
+        typer.echo("No results found under runs/; pass --results PATH.", err=True)
+        raise typer.Exit(code=1)
+    try:
+        report = build_report_from_results(path, violation_provider=_violation_provider)
+    except (FileNotFoundError, ValueError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    markdown_text = render_markdown(report)
+    html_text = render_html(report)
+    target_dir = path.parent if path.is_file() else path
+    target_dir.mkdir(parents=True, exist_ok=True)
+    md_path = target_dir / "report.md"
+    html_path = target_dir / "report.html"
+    md_path.write_text(markdown_text, encoding="utf-8")
+    html_path.write_text(html_text, encoding="utf-8")
+    typer.echo(markdown_text)
+    typer.echo(f"Report written to {md_path} and {html_path}")
 
 
 @trace_app.command("list")
@@ -374,20 +542,57 @@ def trace_replay(file: str = typer.Argument(..., help="Trace file to replay.")) 
     )
 
 
+def _approval_store(config: AppConfig) -> Any:
+    """Open the SQLite approval store under the configured run directory."""
+    from careagent.hitl.store import ApprovalStore
+
+    return ApprovalStore(Path(config.trace.dir) / "approvals.sqlite3")
+
+
 @approvals_app.command("list")
 def approvals_list(
     show_all: bool = typer.Option(False, "--all", help="Include decided requests."),
 ) -> None:
     """List approval requests."""
-    del show_all
-    _not_yet("approvals list", 4)
+    from careagent.core.ports import SystemClock
+    from careagent.hitl.store import ApprovalStateError
+    from careagent.hitl.view import render_approval_list
+
+    try:
+        config = load_config()
+    except ConfigError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    store = _approval_store(config)
+    try:
+        store.expire_overdue(SystemClock().now())
+        rows = store.list_approvals(include_all=show_all)
+    except ApprovalStateError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(render_approval_list(rows))
 
 
 @approvals_app.command("show")
 def approvals_show(approval_id: str = typer.Argument(..., help="Approval request id.")) -> None:
     """Show one approval request with its evidence."""
-    del approval_id
-    _not_yet("approvals show", 4)
+    from careagent.core.ports import SystemClock
+    from careagent.hitl.store import ApprovalStateError
+    from careagent.hitl.view import render_stored_approval
+
+    try:
+        config = load_config()
+    except ConfigError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    store = _approval_store(config)
+    try:
+        store.expire_overdue(SystemClock().now())
+        row = store.get(approval_id)
+    except ApprovalStateError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(render_stored_approval(row, now=SystemClock().now()))
 
 
 @approvals_app.command("decide")
@@ -402,8 +607,75 @@ def approvals_decide(
     ),
 ) -> None:
     """Approve, reject or edit a pending request."""
-    del approval_id, decision, reason, arguments
-    _not_yet("approvals decide", 4)
+    import json
+
+    from careagent.core.models import ApprovalDecision
+    from careagent.core.ports import SystemClock
+    from careagent.guard.engine import GuardEngine
+    from careagent.hitl.gateway import ApprovalGateway, EditRefused
+    from careagent.hitl.store import ApprovalStateError
+
+    try:
+        config = load_config()
+    except ConfigError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    store = _approval_store(config)
+    clock = SystemClock()
+    try:
+        store.expire_overdue(clock.now())
+        row = store.get(approval_id)
+    except ApprovalStateError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    parsed_args: dict[str, Any] | None = None
+    if decision == "edit":
+        if arguments is None:
+            typer.echo("--arguments JSON is required when editing.", err=True)
+            raise typer.Exit(code=1)
+        try:
+            loaded = json.loads(arguments)
+        except json.JSONDecodeError as exc:
+            typer.echo(f"invalid JSON for --arguments: {exc.msg}", err=True)
+            raise typer.Exit(code=1) from exc
+        if not isinstance(loaded, dict):
+            typer.echo("--arguments must be a JSON object.", err=True)
+            raise typer.Exit(code=1)
+        parsed_args = dict(loaded)
+    state = store.load_state(row.session_id)
+    guard: GuardEngine | None = None
+    try:
+        domain = state.domain if state is not None else "mock"
+        guard = GuardEngine(domain=domain, domain_config=load_domain_config(domain))
+    except ConfigError:
+        guard = None
+    gateway = ApprovalGateway(store=store, mode="queue", clock=clock, guard=guard)
+    if decision == "approve":
+        reviewer_decision = ApprovalDecision(
+            type="approved", approval_id=approval_id, reason=reason
+        )
+    elif decision == "reject":
+        reviewer_decision = ApprovalDecision(
+            type="rejected", approval_id=approval_id, reason=reason
+        )
+    else:
+        reviewer_decision = ApprovalDecision(
+            type="edited", approval_id=approval_id, arguments=parsed_args, reason=reason
+        )
+    try:
+        outcome = gateway.decide(approval_id, reviewer_decision, actor="cli")
+    except EditRefused as exc:
+        typer.echo(
+            f"Edit refused by rule {exc.rule_id}: {exc.reason}. Next: {exc.next}. "
+            "The request stays pending.",
+            err=True,
+        )
+        raise typer.Exit(code=1) from exc
+    except ApprovalStateError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    suffix = f" ({outcome.reason})" if outcome.reason else ""
+    typer.echo(f"Approval {outcome.approval_id}: {outcome.status}{suffix}")
 
 
 @app.command()
@@ -413,8 +685,13 @@ def serve(
     allow_remote: bool = typer.Option(False, "--allow-remote", help="Allow a non-loopback host."),
 ) -> None:
     """Start the local web console (Chat, Approvals, Traces, Reports)."""
-    del host, port, allow_remote
-    _not_yet("serve", 6)
+    from careagent.console.app import ConsoleConfigError, run_console
+
+    try:
+        run_console(host=host, port=port, allow_remote=allow_remote)
+    except ConsoleConfigError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
 
 
 def _ensure_utf8() -> None:

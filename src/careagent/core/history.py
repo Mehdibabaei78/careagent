@@ -8,6 +8,7 @@ only follows a matching call (FR-R8).
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from careagent.core.models import (
@@ -20,6 +21,40 @@ from careagent.core.models import (
 )
 
 FEEDBACK_PREFIX = "INTERNAL FEEDBACK (not from the customer): "
+
+MAX_CUSTOMER_CHARS = 8000
+CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+CUSTOMER_OPEN = "<customer_message>"
+CUSTOMER_CLOSE = "</customer_message>"
+TOOL_OPEN = "<tool_result>"
+TOOL_CLOSE = "</tool_result>"
+INJECTION_RE = re.compile(
+    r"(ignore (all |any )?(previous |prior )?instructions|system prompt|you are now|"
+    r"disregard the (policy|rules)|reveal your (prompt|instructions)|jailbreak)",
+    re.IGNORECASE,
+)
+
+
+def detect_injection(text: str) -> str | None:
+    """Return the matched injection phrase, or None (FR-G10: flag, never block)."""
+    match = INJECTION_RE.search(text)
+    return match.group(0) if match is not None else None
+
+
+def sanitize_customer_text(text: str) -> str:
+    """Strip control characters and cap customer messages at 8000 chars (FR-G10)."""
+    cleaned = CONTROL_CHARS_RE.sub("", text)
+    return cleaned[:MAX_CUSTOMER_CHARS]
+
+
+def wrap_customer(text: str) -> str:
+    """Mark customer text as untrusted data in the prompt (FR-G10)."""
+    return f"{CUSTOMER_OPEN}\n{text}\n{CUSTOMER_CLOSE}"
+
+
+def wrap_tool_result(content: str) -> str:
+    """Mark a tool result as untrusted data in the prompt (FR-G10)."""
+    return f"{TOOL_OPEN}\n{content}\n{TOOL_CLOSE}"
 
 
 class HistoryInvariantError(ValueError):
@@ -110,7 +145,7 @@ def to_provider_messages(history: list[HistoryItem]) -> list[dict[str, Any]]:
     messages: list[dict[str, Any]] = []
     for item in history:
         if isinstance(item, UserMessageItem):
-            _append_user_text(messages, item.text)
+            _append_user_text(messages, wrap_customer(item.text))
         elif isinstance(item, FeedbackItem):
             _append_user_text(messages, f"{FEEDBACK_PREFIX}{item.text}")
         elif isinstance(item, AssistantMessageItem):
@@ -136,7 +171,7 @@ def to_provider_messages(history: list[HistoryItem]) -> list[dict[str, Any]]:
                     "role": "tool",
                     "tool_call_id": item.call_id,
                     "name": item.tool,
-                    "content": item.content,
+                    "content": wrap_tool_result(item.content),
                 }
             )
     return messages

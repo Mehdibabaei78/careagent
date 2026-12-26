@@ -63,6 +63,18 @@ class ApprovalPolicyPort(Protocol):
     def required(self, proposal: ToolCallProposal, state: AgentState) -> bool: ...
 
 
+class StateStorePort(Protocol):
+    """Persists a paused ``AgentState`` so it survives a process restart (FR-H8)."""
+
+    def save_state(self, state: AgentState) -> None: ...
+
+
+class HandoffPort(Protocol):
+    """Creates a handoff packet when the agent transfers to a human (FR-H11)."""
+
+    def create(self, state: AgentState, *, reason: str) -> str: ...
+
+
 class SystemClock:
     """Wall clock in UTC."""
 

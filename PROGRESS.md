@@ -2,7 +2,9 @@
 
 ## Current phase
 
-**Phase 2 — Observability: complete.** Next: Phase 3 — Guardrails.
+**Phases 0–6 are complete for the offline scope.** All offline gates pass; live
+model calls and the paid benchmark run are pending because they need API keys and
+explicit user approval. There are no open spec issues.
 
 ## Checklist
 
@@ -11,8 +13,8 @@
 - [x] T0.1 `scripts/bootstrap.py` (Appendix A.1), `uv` project, tool config, `.gitignore`
       (`vendor/`, `runs/`, `.env`, `data/`), `.env.example`, `PROGRESS.md`, CI workflow for
       Windows and Linux.
-- [x] T0.2 `cli.py` skeleton with all command groups and exit codes; later-phase commands exit
-      with code 1 and name their phase.
+- [x] T0.2 `cli.py` skeleton with all command groups and exit codes; later-phase commands
+      exited with code 1 while their phase was not built.
 - [x] T0.3 UTF-8 re-exec in the CLI entry point; `doctor` checks Python, UTF-8, τ-bench commit,
       data dir, config, which keys exist (never their values).
 - [x] T0.4 `config.py`: Pydantic settings; precedence CLI > env > YAML > defaults;
@@ -62,85 +64,152 @@
 - [x] Tests: `tests/unit/test_trace_{events,writer,redact,reader,render,replay,otel}.py`,
       golden snapshots under `tests/golden/`; all offline, no API key or network.
 
+### Phase 3
+
+- [x] T3.1 `guard/confirm.py` / `guard/confirmation.py`, `guard/grounding.py`,
+      `guard/limits.py`, `guard/semantic.py`, `guard/output.py` (FR-G3, FR-G5, FR-G7–G11, FR-G16).
+- [x] T3.2 `guard/facts.py`: FactStore rebuilt deterministically from history; invalidation after
+      writes and telecom customer messages (FR-G3, FR-G5).
+- [x] T3.3 `guard/engine.py`: pipeline limits → schema → grounding → identity → domain rules →
+      confirmation → semantic check; rule modes, first non-Allow wins, evidence cap 12, rule
+      exceptions block writes / allow reads as `guardrail.error` (FR-G1, FR-G4, FR-G6, FR-G12, FR-G13).
+- [x] T3.4 `guard/rules/{airline,retail,telecom}.py` and `base.py`: every row of Appendix B.1
+      (FR-G6, FR-G14).
+- [x] T3.5 `guard/output.py`: assistant output guard (FR-G12).
+- [x] T3.6 `wiring.py` and config: build guard/output guard from `AppConfig`; rule overrides
+      `enforce|monitor|off` in domain YAML (FR-G6).
+- [x] T3.7 `adapters/tau2/policy_replay.py`, `bench gold-check`, `bench replay`, and the
+      guard e2e test (FR-G14, FR-G15, FR-B5).
+
+### Phase 4
+
+- [x] T4.1 `hitl/impact.py`: per-tool amount estimator from facts and arguments (FR-H1).
+- [x] T4.2 `hitl/risk.py`: `never | always | over_threshold` policy from domain YAML;
+      unknown amount counts as over threshold, undeclared write tools count as `always`
+      (FR-H1).
+- [x] T4.3 `hitl/store.py`: SQLite approvals, sessions and append-only audit with triggers;
+      state machine `pending → approved|rejected|edited|expired`, `approved|edited → consumed`;
+      `BEGIN IMMEDIATE` transactions, audit in same transaction (FR-H5, FR-H8, FR-H9).
+- [x] T4.4 `hitl/gateway.py`: `prompt`, `queue`, `shadow`, `deny` modes; consume bound to the
+      action hash at emission; edited arguments re-run the guard; refused edits stay pending
+      (FR-H2, FR-H4, FR-H5, FR-H6, FR-H7).
+- [x] T4.5 `hitl/handoff.py`: handoff packets with identity, open/finished requests, executed
+      writes, blocked attempts and trace link (FR-H11).
+- [x] T4.6 CLI `approvals list/show/decide`, inline chat prompt, console queue wiring
+      (FR-H2, FR-H3, FR-H6).
+- [x] T4.7 `tests/unit/test_hitl.py` (FR-H1–H12) including restart, racing reviewers, audit
+      triggers, edit refusal, expiry, handoff packet, shadow equality and CLI tests.
+
+### Phase 5
+
+- [x] T5.1 `bench/variants.py`: `baseline`, `react`, `react_guard`, `full`; `official` and
+      `dev` profiles; dev NL-assertion judge override through the τ-bench constant
+      (FR-B2, FR-B3, FR-B9).
+- [x] T5.2 `bench/budget.py`: Appendix F token means, price range (no caching / full caching),
+      confirmation gate and run-level agent cost cap (`BudgetedLLM`) (FR-B8).
+- [x] T5.3 `bench/metrics.py`: pass^k matching τ-bench, violation rate, blocks/approvals per
+      100, mean calls/tokens/cost/latency, paired task bootstrap with fixed seed, infrastructure
+      errors excluded from scoring (FR-B4, FR-B5).
+- [x] T5.4 `bench/report.py`: Markdown and self-contained escaped HTML reports; stamps sidecar;
+      infrastructure errors listed separately; variant marked INVALID above 2% infra errors
+      (FR-B4, FR-B6, FR-B7).
+- [x] T5.5 CLI `bench run` (estimate printed; needs `--yes` or interactive confirmation) and
+      `bench report` (single file or directory), `tests/unit/test_bench.py` and golden
+      `tests/golden/bench_report.md`.
+- [x] Live benchmark run is **pending** user approval and API keys (see Known limitations).
+
+### Phase 6
+
+- [x] T6.1 `console/app.py` and templates: Chat, Approvals (live countdown, approve/edit/reject),
+      Traces (timeline, filters), Reports; HTTP tests and FakeLLM approval flow end to end.
+- [x] T6.2 Security: bind `127.0.0.1` by default, `--allow-remote` requires
+      `CAREAGENT_CONSOLE_TOKEN`, CSRF token gives 403 when missing or wrong, Jinja2 autoescape
+      makes `<script>` in traces inert, vendored `htmx.min.js` (no CDN).
+- [x] T6.3 Full chat: `--as-task`, telecom `/tools` and `/do` (existing integration tests).
+- [x] T6.4 Performance and isolation checks: p95 core step overhead < 50 ms, 8 parallel
+      sessions equal 8 sequential sessions (`tests/unit/test_perf.py`).
+- [x] T6.5 README, `docs/adding-a-rule.md`, `docs/architecture.md`,
+      `docs/known-limitations.md`, sample trace and report under `docs/samples/`.
+- [x] Console really served on `127.0.0.1:8765` and checked with HTTP requests: `/chat`,
+      `/approvals`, `/traces`, `/reports` return 200; `/static/htmx.min.js` returns 200;
+      a POST without CSRF returns 403; `/` redirects (303) to `/chat`.
+- [x] Edge-branch tests `tests/unit/test_guard_edges.py` and `tests/unit/test_hitl_edges.py`
+      added to meet the 90% branch thresholds on `guard` and `hitl`.
+
 ### Later phases
 
-- [x] Phase 2 — Observability
-- [ ] Phase 3 — Guardrails
-- [ ] Phase 4 — Human-in-the-loop approval
-- [ ] Phase 5 — Benchmark
-- [ ] Phase 6 — Console, docs, hardening
+- [x] Phase 3 — Guardrails
+- [x] Phase 4 — Human-in-the-loop approval
+- [x] Phase 5 — Benchmark (offline build and tests; live run pending)
+- [x] Phase 6 — Console, docs, hardening
 
-## Last gate output (Phase 0)
+## Final gate output (Phases 3–6)
 
-Environment: Python 3.12 (uv), `uv run` from the repo root, Windows.
-
-```text
-uv run ruff check .                                  -> All checks passed! (exit 0)
-uv run ruff format --check .                         -> 13 files already formatted (exit 0)
-uv run mypy --strict src                             -> Success: no issues found in 3 source files (exit 0)
-uv run pytest -q                                     -> 120 passed (exit 0)
-uv run python scripts/check_traceability.py --phase 0 -> Traceability OK for phase 0: 4 requirement IDs covered. (exit 0)
-uv run careagent doctor                              -> exit 0
-  OK   python                      3.12
-  OK   utf8                        enabled
-  OK   tau2_commit                 989d3285ae66
-  OK   tau2_data                   vendor\tau2-bench\data\tau2
-  OK   config                      default.yaml and 4 domain files
-  WARN api_keys.OPENAI_API_KEY     not set
-  WARN api_keys.ANTHROPIC_API_KEY  not set
-uv run --no-project --python 3.12 scripts/bootstrap.py (second run) -> no-op, exit 0
-```
-
-The scripted offline mock run through `run_domain` with every `*_API_KEY` removed is covered by
-`tests/e2e/test_mock_offline.py` (reward `1.0`).
-
-## Last gate output (Phase 1)
-
-Environment: Python 3.12 (uv), `uv run` from the repo root, Windows; every `*_API_KEY` removed.
+Environment: Python 3.12.7 venv (`.venv/Scripts/python.exe`, `PYTHONUTF8=1`), repo root on
+Windows; every `*_API_KEY` removed for the test run; no live model or paid call made.
 
 ```text
-uv run ruff check .                                  -> All checks passed! (exit 0)
-uv run ruff format --check .                         -> 41 files already formatted (exit 0)
-uv run mypy --strict src                             -> Success: no issues found in 19 source files (exit 0)
-uv run pytest -q                                     -> 312 passed (exit 0)
-uv run python scripts/check_traceability.py --phase 1 -> Traceability OK for phase 1: 21 requirement IDs covered. (exit 0)
-uv run pytest -q tests/e2e                           -> 4 passed (exit 0)
+ruff check .                                    -> All checks passed! (exit 0)
+ruff format --check .                           -> 100 files already formatted (exit 0)
+mypy --strict src                               -> Success: no issues found in 56 source files (exit 0)
+pytest -o addopts="" -q                        -> 517 passed, 1 warning in 137.58s (exit 0)  # NFR-2 < 3 min
+pytest -o addopts="" -q --cov=careagent --cov-branch --cov-report=term-missing
+                                               -> 517 passed, 1 warning in 193.32s (exit 0)
+   TOTAL                                       -> 90% (NFR-3 >= 80% overall)
+   core (branch)                               -> 94% (NFR-3 >= 90%)
+   guard (branch)                              -> 95% (NFR-3 >= 90%)
+   hitl (branch)                               -> 98% (NFR-3 >= 90%)
+check_traceability.py --phase 6                -> Traceability OK for phase 6: 67 requirement IDs covered. (exit 0)
+careagent bench gold-check                     -> Gold check: 278 tasks, 328 gold write actions; 0 blocked gold writes (exit 0)
+careagent bench replay --domain airline        -> Replayed 800 recorded airline runs from 4 files: 431 passed, 369 failed; ANY RULE 180 failed / 6 passed; per-rule counts match Appendix B.2 within +/-2 (exit 0)
+console serve 127.0.0.1:8765 (real HTTP):
+   GET /             -> 303 redirect to /chat
+   GET /chat         -> 200 text/html; charset=utf-8 (title: Chat - CareAgent console)
+   GET /approvals    -> 200 text/html; charset=utf-8 (title: Approvals - CareAgent console)
+   GET /traces       -> 200 text/html; charset=utf-8
+   GET /reports      -> 200 text/html; charset=utf-8
+   GET /static/htmx.min.js -> 200 application/javascript
+   POST /chat/start without CSRF token -> 403
+No live LLM call or paid benchmark run was made.
 ```
 
-Gate 1's two offline e2e runs pass: mock `create_task_1` and airline task `1` both reach reward
-`1.0` with every `*_API_KEY` removed. No live LLM or benchmark call was made in this phase.
+## Previous gate outputs (Phases 0–2)
 
-## Last gate output (Phase 2)
-
-Environment: Python 3.12 (uv), `uv run` from the repo root, Windows; every `*_API_KEY`
-removed; `uv sync --frozen --extra otel` installed for the OTel tests.
+Recorded when those phases were committed; all remain green under the final gate above.
 
 ```text
-uv run ruff check .                                   -> All checks passed! (exit 0)
-uv run ruff format --check .                          -> 56 files already formatted (exit 0)
-uv run mypy --strict src                              -> Success: no issues found in 27 source files (exit 0)
-uv run pytest -o addopts="" -q                        -> 430 passed, 1 warning in 35.06s (exit 0)
-uv run pytest -o addopts="" -q tests/e2e              -> 4 passed, 1 warning in 10.44s (exit 0)
-uv run python scripts/check_traceability.py --phase 2 -> Traceability OK for phase 2: 29 requirement IDs covered. (exit 0)
+Phase 0: ruff check OK; ruff format --check 13 files; mypy 3 files; pytest 120 passed;
+         traceability --phase 0 OK (4 IDs); doctor exit 0; second bootstrap run no-op.
+Phase 1: ruff/mypy clean (19 files); pytest 312 passed; traceability --phase 1 OK (21 IDs);
+         e2e 4 passed; mock and airline offline reward 1.0.
+Phase 2: ruff/mypy clean (27 files); pytest 430 passed in 35.06s; e2e 4 passed;
+         traceability --phase 2 OK (29 IDs); offline airline run reward 1.0, trace show and
+         trace replay OK.
 ```
 
-Gate 2 (offline airline e2e with `TraceRecorder(runs_dir="runs", redact_pii=False)`, no API
-keys):
+## Definition of done (SPEC 2.11)
 
-```text
-run 20261225T203339Z-d09b19a9, session 55846ed4b7114810a5112d15508e95e7
-reward 1.0, termination USER_STOP, 19 trace events
-trace file: runs/20261225T203339Z-d09b19a9/traces/55846ed4b7114810a5112d15508e95e7.jsonl
-uv run careagent trace show 55846ed4b7114810a5112d15508e95e7 -> readable timeline, exit 0
-uv run careagent trace replay runs/20261225T203339Z-d09b19a9/traces/55846ed4b7114810a5112d15508e95e7.jsonl
-  -> replay OK: session 55846ed4b7114810a5112d15508e95e7, 3 steps, 3 emitted actions matched (exit 0)
-```
-
-No live LLM or benchmark call was made in this phase.
+1. **All seven phase gates pass on a clean clone with the README steps only.** Offline gate
+   commands pass in this working tree (see Final gate output); CI runs the same commands on
+   Windows and Linux. A fresh-clone run needs `uv sync` and `bootstrap.py` with network access
+   to fetch τ-bench; not repeated in this session.
+2. **`gold-check` 0 blocked gold writes; `replay` matches Appendix B.2 within ±2.** Verified:
+   gold-check reports 278 tasks / 328 gold writes / 0 blocked; replay output is recorded in the
+   Final gate output above and matches Appendix B.2 within ±2.
+3. **Live model on `test` split with ≥3 trials: violation rate of `full` ≤ `baseline` and
+   pass^1 not significantly lower.** **Pending.** Needs API keys and explicit approval; not run.
+4. **Supervisor can approve, edit, reject and let expire a request in the console, and all
+   four outcomes are visible in audit and trace.** Covered offline by console HTTP tests
+   (approve/reject/edit/expired, audit actor `console`/`system`) and HITL trace tests; the
+   console approval flow is tested end to end with `FakeLLM`. No live model run was made.
+5. **README covers install, first chat, a benchmark run, how to add a rule, and known
+   limitations.** Covered in `README.md` with links to `docs/adding-a-rule.md`,
+   `docs/architecture.md`, `docs/known-limitations.md` and `docs/samples/`.
 
 ## Spec issues
 
-None.
+None. Live model/benchmark execution and the Definition of done item 3 analysis are not
+implemented because they require API keys and explicit user approval (SPEC Part 1 rule 6).
 
 ## Decisions with reasons
 
@@ -165,13 +234,14 @@ None.
   values.
 - **Dependencies.** Everything in `pyproject.toml` comes from Appendix E (`pydantic`,
   `pydantic-settings`, `pyyaml`, `typer`, `rich`, `tau2`, `fastapi`, `uvicorn`, `jinja2`,
-  `python-multipart`; `otel` extra; dev group). No dependencies outside Appendix E.
+  `python-multipart`; `otel` extra; dev group). HTMX 2.0.4 is a vendored static file in
+  `src/careagent/console/static/htmx.min.js`, not a Python dependency.
 - **τ-bench typing override.** τ-bench ships no `py.typed` marker, so mypy treats its classes as
   `Any`; `[[tool.mypy.overrides]] module = "careagent.adapters.tau2.*"` sets
   `disallow_subclassing_any = false`. The relaxation is confined to the adapter package.
 - **`llm check` synthetic-history probe.** The third probe sends a history with an assistant
-  tool call and its tool result; the model passes when it replies with non-empty text or a
-  tool call. A blank reply counts as unsupported because it does not prove the history was
+  tool call and its tool result; the model passes when it replies with non-empty text or a tool
+  call. A blank reply counts as unsupported because it does not prove the history was
   accepted. Each failed probe names the config fix (`llm.model` / `llm.tool_choice: auto`).
 - **Chat turn bound.** `Tau2ChatSession.send` runs agent tool calls against the env until the
   agent replies in text, with a `MAX_TOOL_ROUNDS` safety cap. In practice the ReAct iteration
@@ -193,10 +263,45 @@ None.
   into the core, so it refuses traces marked `redacted=True` and explains why (FR-O8).
   Benchmark runs therefore use `redact_pii=False`, which is safe on synthetic τ-bench data.
 - **OpenTelemetry stays isolated.** OTel imports are lazy inside `trace/otel.py` only; the
-  rest of `core/guard/hitl/trace` never imports the OTel SDK, so the base install works
+  rest of `core/guard/hitl/trace` never import the OTel SDK, so the base install works
   without the `otel` extra and reports an actionable error if asked to trace without it.
 - **Traceability for adapter requirements.** FR-O4 and FR-O5 are implemented in the τ-bench
   adapter, so their traceability docstrings live on the existing adapter tests
   (`test_two_call_mode_sums_usage_and_keeps_prompt_identical` and
   `test_generate_next_message_text_carries_correlation_and_usage`) rather than in a new file.
-
+- **Guard pipeline order.** Limits → schema → grounding → identity → domain rules →
+  confirmation → optional semantic check. The first non-Allow verdict wins; a rule needing
+  missing or stale facts returns `NeedEvidence` with read calls issued once per pending action
+  and capped at 12. Confirmation is deterministic pattern matching with an optional LLM judge;
+  the semantic check is off by default and never blocks on provider errors.
+- **Guard rule default modes.** All Appendix B rules are `enforce` except telecom
+  `GEN-CONFIRM`, which only monitors `refuel_data`, matching the telecom policy not asking
+  for confirmation. Domain YAML can override each rule to `enforce`, `monitor` or `off`.
+- **HITL consume at emission.** An approved/edited request is consumed when the action is
+  actually emitted, bound to the action hash. Rejected argument hashes are stored in
+  `state.facts.facts["__rejected_actions__"]` so the same action cannot be retried after
+  rejection; the guard reports `APPROVAL-REJECTED`. Edited arguments are re-validated by the
+  guard; a refused edit leaves the request pending.
+- **HITL storage and expiry.** Approvals live in SQLite under `runs/approvals.sqlite3`; audit
+  is append-only through triggers and written in the same transaction as the decision. Expiry
+  is evaluated inside `decide` and `expire_overdue` (called by CLI/console pages), not by a
+  background timer. Gateway modes: `shadow` returns `ApprovalShadowed` without storing, `deny`
+  stores and auto-rejects as actor `policy`, `queue` stores pending, `prompt` loops a prompter.
+- **Benchmark profile semantics.** `official` ignores user/judge overrides and keeps τ-bench
+  defaults; `dev` applies the user simulator and NL-assertion judge override through
+  `apply_nl_assertion_override` and marks the report `official=false`. Bench runs use
+  `auto_resume=True` and `redact_pii=False`.
+- **Benchmark costs.** The printed estimate comes from Appendix F token means; simulator and
+  judge costs are explicitly on top. `BudgetedLLM` enforces `limits.usd_per_run` for agent
+  calls only. A variant is `INVALID` when more than 2% of its conversations end in
+  `infrastructure_error`; those runs are listed separately and excluded from scoring.
+- **Console security.** Server binds `127.0.0.1`; any other host requires `--allow-remote`
+  and `CAREAGENT_CONSOLE_TOKEN` (checked on every request via header, cookie or query token).
+  CSRF uses a cookie token compared to the form field; missing or wrong token returns 403.
+  Jinja2 autoescape escapes all dynamic text (traces can contain untrusted customer text).
+  Chat sessions are in-memory in the single server process; approvals/traces/reports persist
+  under `runs/`.
+- **Coverage edge tests.** `tests/unit/test_guard_edges.py` and
+  `tests/unit/test_hitl_edges.py` cover malformed facts, limit boundaries, rule branches,
+  impact-estimator branches, risk policy modes, handoff edge inputs, approval state
+  transitions and views to satisfy NFR-3 branch thresholds.

@@ -28,8 +28,10 @@ from careagent.core.ports import (
     ApprovalPort,
     Clock,
     GuardPort,
+    HandoffPort,
     LLMPort,
     OutputGuardPort,
+    StateStorePort,
     TracePort,
 )
 from careagent.trace.writer import TraceRecorder
@@ -63,6 +65,11 @@ def register_agent(
     internal_iterations: int = 6,
     env_errors_before_transfer: int = 8,
     approval_timeout_seconds: int = 900,
+    llm_calls_per_session: int = 60,
+    minutes_per_session: int = 15,
+    usd_per_session: float = 1.0,
+    handoff: HandoffPort | None = None,
+    state_store: StateStorePort | None = None,
     agent_name: str | None = None,
     created: list[CareAgentTau2Agent] | None = None,
 ) -> str:
@@ -85,6 +92,11 @@ def register_agent(
         internal_iterations=internal_iterations,
         env_errors_before_transfer=env_errors_before_transfer,
         approval_timeout_seconds=approval_timeout_seconds,
+        llm_calls_per_session=llm_calls_per_session,
+        minutes_per_session=minutes_per_session,
+        usd_per_session=usd_per_session,
+        handoff=handoff,
+        state_store=state_store,
         created=created,
     )
     registry.register_agent_factory(factory, name=name)
@@ -170,6 +182,32 @@ def run_text(config: TextRunConfig) -> Results:
     if not config.enforce_communication_protocol:
         raise ValueError("FR-B1 requires enforce_communication_protocol=True")
     return cast(Results, run_domain(config))
+
+
+def tau2_default_models() -> dict[str, str]:
+    """Default agent, user simulator and judge models from tau-bench (FR-B9)."""
+    from tau2 import config as tau2_config
+
+    return {
+        "agent": str(tau2_config.DEFAULT_LLM_AGENT),
+        "user": str(tau2_config.DEFAULT_LLM_USER),
+        "nl_assertions": str(tau2_config.DEFAULT_LLM_NL_ASSERTIONS),
+        "communicate": str(tau2_config.DEFAULT_SEMANTIC_COMMUNICATE_MODEL),
+    }
+
+
+def apply_nl_assertion_override(model: str) -> None:
+    """Patch tau-bench's NL-assertion judge constant for the dev profile (fact 9)."""
+    from tau2.evaluator import evaluator_nl_assertions
+
+    evaluator_nl_assertions.DEFAULT_LLM_NL_ASSERTIONS = model
+
+
+def count_tasks(domain: str, split: str) -> int:
+    """Number of tasks in one domain split (FR-B3)."""
+    from tau2.runner.helpers import get_tasks
+
+    return len(get_tasks(domain, split))
 
 
 def load_results(path: str | Path) -> Results:

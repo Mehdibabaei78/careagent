@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% set active = 'reports' %}
+{% block title %}Reports · CareAgent console{% endblock %}
+{% block content %}
+<h1>Reports</h1>
+{% if not runs %}
+<p class="muted">No benchmark results found under the runs directory.</p>
+{% else %}
+<table>
+  <thead><tr><th>Run</th><th>Status</th><th>Domain</th><th>Variants</th><th>Details</th></tr></thead>
+  <tbody>
+  {% for run_id, report in runs %}
+    <tr>
+      <td><a href="/reports/{{ run_id }}">{{ run_id }}</a></td>
+      {% if report %}
+      <td>{{ 'VALID' if report.valid else 'INVALID' }}</td>
+      <td>{{ report.domain }} ({{ report.split }})</td>
+      <td>{{ report.variants|length }}</td>
+      <td><a href="/reports/{{ run_id }}/html">HTML report</a></td>
+      {% else %}
+      <td colspan="4" class="error">Could not parse results.json</td>
+      {% endif %}
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% endblock %}

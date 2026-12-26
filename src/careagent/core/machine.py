@@ -22,7 +22,9 @@ from careagent.core.history import (
     assistant_tool_item,
     check_history,
     delivered_result,
+    detect_injection,
     respond_item,
+    sanitize_customer_text,
     to_provider_messages,
 )
 from careagent.core.models import (
@@ -61,8 +63,10 @@ from careagent.core.ports import (
     ApprovalPort,
     Clock,
     GuardPort,
+    HandoffPort,
     LLMPort,
     OutputGuardPort,
+    StateStorePort,
     TracePort,
 )
 from careagent.core.prompts import (
@@ -324,6 +328,11 @@ class ReActMachine:
         internal_iterations: int = 6,
         env_errors_before_transfer: int = 8,
         approval_timeout_seconds: int = 900,
+        llm_calls_per_session: int = 60,
+        minutes_per_session: int = 15,
+        usd_per_session: float = 1.0,
+        handoff: HandoffPort | None = None,
+        state_store: StateStorePort | None = None,
     ) -> None:
         self.prompts = prompts
         self.llm = llm
@@ -340,6 +349,11 @@ class ReActMachine:
         self.internal_iterations = internal_iterations
         self.env_errors_before_transfer = env_errors_before_transfer
         self.approval_timeout_seconds = approval_timeout_seconds
+        self.llm_calls_per_session = llm_calls_per_session
+        self.minutes_per_session = minutes_per_session
+        self.usd_per_session = usd_per_session
+        self.handoff = handoff
+        self.state_store = state_store
 
     # -- public API ---------------------------------------------------------
 
@@ -355,6 +369,11 @@ class ReActMachine:
 
     def resume(self, state: AgentState, decision: ApprovalDecision) -> StepResult:
         """Continue a paused session after a human decision (FR-H4)."""
+        result = self._resume_impl(state, decision)
+        self._persist_state(state)
+        return result
+
+    def _resume_impl(self, state: AgentState, decision: ApprovalDecision) -> StepResult:
         if state.phase != Phase.AWAITING_APPROVAL:
             return self._fail(
                 state, "invalid_phase", f"cannot resume while phase is {state.phase.value!r}"
@@ -401,12 +420,14 @@ class ReActMachine:
 
     def _step_customer(self, state: AgentState, observation: CustomerSaid) -> StepResult:
         state.step += 1
-        state.history.append(UserMessageItem(text=observation.text))
+        text = sanitize_customer_text(observation.text)
+        state.history.append(UserMessageItem(text=text))
         self._trace(
             state,
             "observation.received",
-            {"observation": "customer_said", "text": observation.text},
+            {"observation": "customer_said", "text": text},
         )
+        self._flag_injection(state, text, source="customer_said")
         if state.phase == Phase.TRANSFERRING:
             state.phase = Phase.RUNNING
         return self._drive(state)
@@ -443,6 +464,7 @@ class ReActMachine:
                 "content": observation.content,
             },
         )
+        self._flag_injection(state, observation.content, source="tool_returned")
         if state.phase == Phase.TRANSFERRING:
             if observation.is_error:
                 state.phase = Phase.RUNNING
@@ -452,6 +474,7 @@ class ReActMachine:
 
     def _finish_transfer(self, state: AgentState) -> StepResult:
         """Finish a successful transfer without any model call (FR-R9)."""
+        self._create_handoff(state, "transfer_to_human_agents")
         call_id = _new_call_id()
         state.history.append(respond_item(call_id=call_id, message=TRANSFER_MESSAGE, thought=None))
         state.history.append(delivered_result(call_id, RESPOND_TOOL_NAME))
@@ -486,6 +509,9 @@ class ReActMachine:
                     f"{state.counters.env_errors} environment errors reached "
                     "the transfer threshold",
                 )
+            limit = self._session_limit(state)
+            if limit is not None:
+                raise _ForceTransfer(limit[0], limit[1])
             proposal = state.pending
             state.pending = None
             if proposal is None:
@@ -932,6 +958,36 @@ class ReActMachine:
         approved: bool = False,
         approval_id: str | None = None,
     ) -> StepResult | None:
+        digest = action_hash(state.session_id, proposal.tool, proposal.arguments)
+        rejected = state.facts.facts.get("__rejected_actions__")
+        if isinstance(rejected, list) and digest in [str(item) for item in rejected]:
+            refused = Block(
+                rule_id="APPROVAL-REJECTED",
+                reason=(
+                    "this exact action was rejected by the reviewer; "
+                    "it cannot be requested again in this session"
+                ),
+                next=(
+                    "Explain the reviewer's reason to the customer, offer an allowed "
+                    "alternative, or transfer to a human agent."
+                ),
+            )
+            self._trace(
+                state,
+                "guardrail.evaluated",
+                {
+                    "stage": "action",
+                    "tool": proposal.tool,
+                    "action_hash": digest,
+                    "verdict": refused.model_dump(mode="json"),
+                    "rule_id": refused.rule_id,
+                    "reason": refused.reason,
+                    "next": refused.next,
+                },
+            )
+            self._record_block(state, proposal)
+            self._append_block_feedback(state, proposal, refused)
+            return None
         verdict = self._evaluate_action(state, proposal)
         if isinstance(verdict, NeedEvidence):
             call = self._evidence_call(verdict)
@@ -983,7 +1039,7 @@ class ReActMachine:
                 origin="model",
                 approval_id=approval_id,
             )
-        return self._approval_flow(state, turn, proposal)
+        return self._approval_flow(state, turn, proposal, [verdict])
 
     def _evidence_call(self, verdict: NeedEvidence) -> Any:
         if not verdict.calls:
@@ -1039,7 +1095,11 @@ class ReActMachine:
     # -- approval flow (FR-H1..FR-H12) --------------------------------------
 
     def _approval_flow(
-        self, state: AgentState, turn: _Turn, proposal: ToolCallProposal
+        self,
+        state: AgentState,
+        turn: _Turn,
+        proposal: ToolCallProposal,
+        guard_results: list[Any],
     ) -> StepResult:
         try:
             needed = self.approval_policy.required(proposal, state)
@@ -1057,11 +1117,31 @@ class ReActMachine:
             tool=proposal.tool,
             arguments=proposal.arguments,
             action_hash=action_hash(state.session_id, proposal.tool, proposal.arguments),
+            guard_results=guard_results,
             thought=proposal.thought,
             last_customer_message=_last_customer_message(state),
             created_at=now,
             expires_at=expires_at,
         )
+        describe = getattr(self.approval_policy, "describe", None)
+        if callable(describe):
+            try:
+                info = describe(proposal, state)
+            except Exception as exc:
+                raise GuardEvaluationError(f"approval policy raised: {exc}") from exc
+            if isinstance(info, Mapping):
+                amount = info.get("amount_usd")
+                risk_reason = info.get("risk_reason")
+                facts_used = info.get("facts_used")
+                update: dict[str, Any] = {}
+                if isinstance(amount, (int, float)) and not isinstance(amount, bool):
+                    update["amount_usd"] = float(amount)
+                if isinstance(risk_reason, str):
+                    update["risk_reason"] = risk_reason
+                if isinstance(facts_used, Mapping):
+                    update["facts_used"] = dict(facts_used)
+                if update:
+                    request = request.model_copy(update=update)
         try:
             outcome = self.approvals.request(request)
         except Exception as exc:
@@ -1070,6 +1150,7 @@ class ReActMachine:
             state.pending = proposal
             state.pending_approval_id = approval_id
             state.phase = Phase.AWAITING_APPROVAL
+            self._persist_state(state)
             self._trace(
                 state,
                 "approval.requested",
@@ -1078,6 +1159,8 @@ class ReActMachine:
                     "tool": proposal.tool,
                     "arguments": proposal.arguments,
                     "action_hash": request.action_hash,
+                    "amount_usd": request.amount_usd,
+                    "risk_reason": request.risk_reason,
                     "expires_at": expires_at.isoformat(),
                 },
             )
@@ -1122,6 +1205,14 @@ class ReActMachine:
         if decision.type in ("rejected", "expired"):
             reason = decision.reason or (
                 _REJECTED_DEFAULT_REASON if decision.type == "rejected" else _EXPIRED_DEFAULT_REASON
+            )
+            rejected_hash = action_hash(state.session_id, proposal.tool, proposal.arguments)
+            previous = state.facts.facts.get("__rejected_actions__")
+            rejected_list = [str(item) for item in previous] if isinstance(previous, list) else []
+            if rejected_hash not in rejected_list:
+                rejected_list.append(rejected_hash)
+            state.facts = state.facts.model_copy(
+                update={"facts": {**state.facts.facts, "__rejected_actions__": rejected_list}}
             )
             payload = {
                 "status": decision.type,
@@ -1181,13 +1272,13 @@ class ReActMachine:
             return self._fail(state, "invalid_edit", "only an edited decision may carry arguments")
 
         digest = action_hash(state.session_id, final.tool, final.arguments)
-        try:
-            self.approvals.consume(approval_id, digest)
-        except Exception as exc:
-            return self._fail(state, "approval_error", str(exc))
         if final.tool == RESPOND_TOOL_NAME:
             verdict = self._evaluate_output(state, final)
             if isinstance(verdict, Allow):
+                try:
+                    self.approvals.consume(approval_id, digest)
+                except Exception as exc:
+                    return self._fail(state, "approval_error", str(exc))
                 return self._emit_message(state, turn, final)
             if isinstance(verdict, Block):
                 self._append_block_feedback(state, final, verdict)
@@ -1259,7 +1350,13 @@ class ReActMachine:
         *,
         origin: Literal["model", "guard"],
         approval_id: str | None = None,
-    ) -> CallTool:
+    ) -> StepResult:
+        if approval_id is not None:
+            digest = action_hash(state.session_id, proposal.tool, proposal.arguments)
+            try:
+                self.approvals.consume(approval_id, digest)
+            except Exception as exc:
+                return self._fail(state, "approval_error", str(exc))
         state.history.append(
             assistant_tool_item(
                 call_id=proposal.call_id,
@@ -1314,6 +1411,7 @@ class ReActMachine:
     def _forced_transfer(
         self, state: AgentState, turn: _Turn, reason: str, detail: str
     ) -> StepResult:
+        self._create_handoff(state, reason)
         self._trace(
             state,
             "limit.reached",
@@ -1363,12 +1461,85 @@ class ReActMachine:
 
     # -- misc ----------------------------------------------------------------
 
+    def _persist_state(self, state: AgentState) -> None:
+        if self.state_store is None:
+            return
+        try:
+            self.state_store.save_state(state)
+        except Exception as exc:
+            self._trace(
+                state,
+                "error.raised",
+                {"error_type": "state_store_error", "detail": str(exc)},
+            )
+
+    def _create_handoff(self, state: AgentState, reason: str) -> None:
+        if self.handoff is None:
+            return
+        try:
+            handoff_id = self.handoff.create(state, reason=reason)
+        except Exception as exc:
+            self._trace(
+                state,
+                "error.raised",
+                {"error_type": "handoff_error", "detail": str(exc)},
+            )
+            return
+        self._trace(
+            state,
+            "handoff.created",
+            {"handoff_id": handoff_id, "reason": reason, "domain": state.domain},
+        )
+
     def _fail(self, state: AgentState, error_type: str, detail: str) -> Fail:
         self._trace(state, "error.raised", {"error_type": error_type, "detail": detail})
         return Fail(error_type=error_type, detail=detail)
 
     def _trace(self, state: AgentState, event_type: str, payload: dict[str, Any]) -> None:
         self.trace.emit(TraceEvent(type=event_type, payload=payload, step=state.step))
+
+    def _flag_injection(self, state: AgentState, text: str, *, source: str) -> None:
+        phrase = detect_injection(text)
+        if phrase is not None:
+            self._trace(
+                state,
+                "guardrail.flagged",
+                {"rule_id": "GEN-INJECTION", "detail": phrase, "source": source},
+            )
+
+    def _session_limit(self, state: AgentState) -> tuple[str, str] | None:
+        """Session limits (FR-G11); the first exceeded limit forces a transfer."""
+        facts = state.facts.facts
+        if "__started_at__" not in facts:
+            facts = {**facts, "__started_at__": self.clock.now().isoformat()}
+            state.facts = state.facts.model_copy(update={"facts": facts})
+        if state.counters.llm_calls >= self.llm_calls_per_session:
+            return (
+                "llm_calls_per_session",
+                f"session used {state.counters.llm_calls} of {self.llm_calls_per_session} "
+                "model calls",
+            )
+        cost = state.usage.cost_usd
+        if cost is not None and cost >= self.usd_per_session:
+            return (
+                "usd_per_session",
+                f"session cost ${cost:.4f} reached the cap of ${self.usd_per_session:.4f}",
+            )
+        started = facts.get("__started_at__")
+        if isinstance(started, str):
+            try:
+                from datetime import datetime
+
+                elapsed = (self.clock.now() - datetime.fromisoformat(started)).total_seconds()
+            except (ValueError, TypeError):
+                elapsed = 0.0
+            if elapsed >= self.minutes_per_session * 60:
+                return (
+                    "minutes_per_session",
+                    f"session ran {elapsed:.0f}s, at or over the {self.minutes_per_session}-minute "
+                    "limit",
+                )
+        return None
 
 
 def _open_call(history: list[Any]) -> RawToolCall | None:

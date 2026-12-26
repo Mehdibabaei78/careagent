@@ -16,6 +16,8 @@ from careagent.core.history import (
     delivered_result,
     respond_item,
     to_provider_messages,
+    wrap_customer,
+    wrap_tool_result,
 )
 from careagent.core.models import (
     AssistantMessageItem,
@@ -163,9 +165,9 @@ def test_to_provider_messages_merges_user_and_feedback() -> None:
         {
             "role": "user",
             "content": (
-                "first\n\n"
+                f"{wrap_customer('first')}\n\n"
                 f"{FEEDBACK_PREFIX}internal note\n\n"
-                "second\n\n"
+                f"{wrap_customer('second')}\n\n"
                 f"{FEEDBACK_PREFIX}another note"
             ),
         }
@@ -198,7 +200,7 @@ def test_to_provider_messages_renders_assistant_and_tool_messages() -> None:
         "role": "tool",
         "tool_call_id": "call_1",
         "name": "get_user",
-        "content": "raw content",
+        "content": wrap_tool_result("raw content"),
     }
     assert "is_error" not in messages[2]
     assert messages[3] == {"role": "assistant", "content": "thinking"}

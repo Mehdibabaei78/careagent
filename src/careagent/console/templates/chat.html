@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% set active = 'chat' %}
+{% block title %}Chat · CareAgent console{% endblock %}
+{% block content %}
+<h1>Chat</h1>
+{% if error %}<p class="error">{{ error }}</p>{% endif %}
+{% if not entry %}
+<div class="card">
+  <form method="post" action="/chat/start">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Domain
+      <select name="domain">
+        {% for domain in domains %}<option value="{{ domain }}">{{ domain }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Task id (optional) <input type="text" name="task_id" placeholder="e.g. 1"></label>
+    <button type="submit">Start chat</button>
+  </form>
+</div>
+{% else %}
+<div class="card">
+  <p><strong>Domain:</strong> {{ entry.domain }} · <strong>Task:</strong> {{ entry.task_id or 'none' }}</p>
+  <pre>{{ entry.intro }}</pre>
+  <form method="post" action="/chat/close">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit">Close session</button>
+  </form>
+</div>
+<div class="card">
+  {% for message in entry.messages %}
+    <div class="msg-{{ message.role }}"><strong>{{ message.role }}:</strong> <pre>{{ message.text }}</pre></div>
+  {% else %}
+    <p class="muted">No messages yet. Type a message, or /tools, /do NAME k=v, /help.</p>
+  {% endfor %}
+  <form method="post" action="/chat/send">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <textarea name="message" placeholder="Message to the agent"></textarea>
+    <button type="submit">Send</button>
+  </form>
+</div>
+{% endif %}
+{% endblock %}

@@ -30,6 +30,7 @@ from careagent.adapters.tau2.adapter import (
 )
 from careagent.config import DomainConfig, ToolConfig, ToolKind
 from careagent.core.errors import LLMUnavailable, SchemaValidationError
+from careagent.core.history import wrap_customer, wrap_tool_result
 from careagent.core.models import (
     AgentState,
     ApprovalRequest,
@@ -406,12 +407,12 @@ def test_tool_result_observation_reaches_provider_history() -> None:
     messages = llm.requests[1].messages
     roles = [entry["role"] for entry in messages]
     assert roles == ["user", "assistant", "tool"]
-    assert messages[0] == {"role": "user", "content": "Who am I?"}
+    assert messages[0] == {"role": "user", "content": wrap_customer("Who am I?")}
     assert messages[1]["tool_calls"][0]["id"] == call_id
     assert messages[2]["role"] == "tool"
     assert messages[2]["tool_call_id"] == call_id
     assert messages[2]["name"] == "get_user"
-    assert messages[2]["content"] == '{"name": "Ada"}'
+    assert messages[2]["content"] == wrap_tool_result('{"name": "Ada"}')
 
 
 def test_tool_error_observation_is_recorded_as_error_result() -> None:

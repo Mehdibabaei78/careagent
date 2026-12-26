@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% set active = 'reports' %}
+{% block title %}Report {{ run_id }} · CareAgent console{% endblock %}
+{% block content %}
+<h1>Report {{ run_id }}</h1>
+<p><a href="/reports">← All reports</a> · <a href="/reports/{{ run_id }}/html">Self-contained HTML report</a></p>
+<p><strong>Domain:</strong> {{ report.domain }} ({{ report.split }}) · <strong>Status:</strong> {{ 'VALID' if report.valid else 'INVALID' }}</p>
+{% if report.invalid_reasons %}
+<ul>{% for reason in report.invalid_reasons %}<li>{{ reason }}</li>{% endfor %}</ul>
+{% endif %}
+<table>
+  <thead><tr><th>Variant</th><th>pass^k</th><th>Violation rate</th><th>Blocks/100</th><th>Approvals/100</th><th>Mean LLM calls</th><th>Mean cost</th><th>Infra errors</th></tr></thead>
+  <tbody>
+  {% for variant in report.variants %}
+    <tr>
+      <td>{{ variant.variant }}</td>
+      <td>{% for k, value in variant.metrics.pass_hat|dictsort %}<span>pass^{{ k }}={{ '%.4f'|format(value) }}</span> {% endfor %}</td>
+      <td>{{ '%.2f'|format(variant.metrics.violation_rate * 100) }}%</td>
+      <td>{{ '%.2f'|format(variant.metrics.blocks_per_100) }}</td>
+      <td>{{ '%.2f'|format(variant.metrics.approvals_per_100) }}</td>
+      <td>{{ '%.2f'|format(variant.metrics.mean_llm_calls) }}</td>
+      <td>{% if variant.metrics.mean_cost_usd is not none %}${{ '%.4f'|format(variant.metrics.mean_cost_usd) }}{% else %}unknown{% endif %}</td>
+      <td>{{ variant.metrics.infra_errors }}/{{ variant.metrics.conversations }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+<h2>Stamps</h2>
+<table>
+  <thead><tr><th>Variant</th><th>Agent model</th><th>User model</th><th>Judges</th><th>tau2 commit</th><th>Git commit</th><th>Config hash</th><th>Seed</th><th>Trials</th><th>Guard</th><th>HITL</th><th>Official</th></tr></thead>
+  <tbody>
+  {% for variant in report.variants %}
+    <tr>
+      <td>{{ variant.stamps.variant }}</td>
+      <td>{{ variant.stamps.agent_model }}</td>
+      <td>{{ variant.stamps.user_model }}</td>
+      <td>{{ variant.stamps.judge_models|join(', ') }}</td>
+      <td>{{ variant.stamps.tau2_commit }}</td>
+      <td>{{ variant.stamps.git_commit }}</td>
+      <td>{{ variant.stamps.config_hash }}</td>
+      <td>{{ variant.stamps.seed if variant.stamps.seed is not none else 'none' }}</td>
+      <td>{{ variant.stamps.trials }}</td>
+      <td>{{ variant.stamps.guard_mode }}</td>
+      <td>{{ variant.stamps.hitl_mode }}</td>
+      <td>{{ variant.stamps.official }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

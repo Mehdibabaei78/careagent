@@ -509,6 +509,9 @@ def replay_trace(path: str | Path) -> ReplayReport:
         internal_iterations=settings.internal_iterations,
         env_errors_before_transfer=settings.env_errors_before_transfer,
         approval_timeout_seconds=settings.approval_timeout_seconds,
+        llm_calls_per_session=10**9,
+        minutes_per_session=10**9,
+        usd_per_session=1e18,
     )
     expected = _expected_emissions(records)
     observations = _recorded_observations(records)

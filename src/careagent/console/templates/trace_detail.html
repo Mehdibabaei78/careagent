@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% set active = 'traces' %}
+{% block title %}Trace {{ summary.session_id }} · CareAgent console{% endblock %}
+{% block content %}
+<h1>Trace {{ summary.session_id }}</h1>
+<p><a href="/traces">← All traces</a></p>
+<div class="card">
+  <p><strong>Run:</strong> {{ summary.run_id }} · <strong>Model:</strong> {{ summary.model or '-' }} · <strong>Prompt:</strong> {{ summary.prompt_version or '-' }}</p>
+  <p><strong>Steps:</strong> {{ summary.steps }} · <strong>Events:</strong> {{ total_events }} · <strong>Showing:</strong> {{ timeline|length }}</p>
+  <form method="get" action="/traces/{{ summary.session_id }}">
+    <label>Event type filter
+      <select name="type">
+        <option value="">all</option>
+        {% for event_type in event_types %}<option value="{{ event_type }}" {% if filter_type == event_type %}selected{% endif %}>{{ event_type }}</option>{% endfor %}
+      </select>
+    </label>
+    <button type="submit">Apply</button>
+  </form>
+</div>
+{% for item in timeline %}
+<div class="card">
+  <p><strong>#{{ item.seq }}</strong> · step {{ item.step }} · <code>{{ item.type }}</code> <span class="muted">{{ item.ts }}</span></p>
+  <pre>{{ item.payload }}</pre>
+</div>
+{% else %}
+<p class="muted">No events match this filter.</p>
+{% endfor %}
+{% endblock %}

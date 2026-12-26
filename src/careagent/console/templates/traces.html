@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% set active = 'traces' %}
+{% block title %}Traces · CareAgent console{% endblock %}
+{% block content %}
+<h1>Traces</h1>
+<form method="get" action="/traces" class="card">
+  <label>Run
+    <select name="run">
+      <option value="">all</option>
+      {% for item in runs %}<option value="{{ item }}" {% if filters.run == item %}selected{% endif %}>{{ item }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Session contains <input type="text" name="q" value="{{ filters.q }}"></label>
+  <label>Event type <input type="text" name="type" value="{{ filters.type }}" placeholder="e.g. guardrail.evaluated"></label>
+  <button type="submit">Filter</button>
+</form>
+{% if not sessions %}
+<p class="muted">No sessions recorded.</p>
+{% else %}
+<table>
+  <thead><tr><th>Run</th><th>Session</th><th>Steps</th><th>Events</th><th>Model</th><th>Prompt</th><th>Last</th></tr></thead>
+  <tbody>
+  {% for item in sessions %}
+    <tr>
+      <td>{{ item.run_id }}</td>
+      <td><a href="/traces/{{ item.session_id }}">{{ item.session_id }}</a></td>
+      <td>{{ item.steps }}</td>
+      <td>{{ item.events }}</td>
+      <td>{{ item.model or '-' }}</td>
+      <td>{{ item.prompt_version or '-' }}</td>
+      <td>{{ item.last_ts }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% endblock %}

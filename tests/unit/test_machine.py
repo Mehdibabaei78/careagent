@@ -13,7 +13,13 @@ import pytest
 
 from careagent.adapters.llm_fake import FakeLLM, call, say
 from careagent.core.errors import LLMUnavailable
-from careagent.core.history import FEEDBACK_PREFIX, HistoryInvariantError, check_history
+from careagent.core.history import (
+    FEEDBACK_PREFIX,
+    HistoryInvariantError,
+    check_history,
+    wrap_customer,
+    wrap_tool_result,
+)
 from careagent.core.machine import (
     FALLBACK_MESSAGE,
     ReActMachine,
@@ -465,7 +471,7 @@ def test_step_customer_said_plain_text_becomes_respond_without_tool_call() -> No
         "transfer_to_human_agents",
         "respond_to_user",
     ]
-    assert request.messages == [{"role": "user", "content": "hi"}]
+    assert request.messages == [{"role": "user", "content": wrap_customer("hi")}]
 
 
 def test_step_customer_said_calls_tool_then_tool_returned_continues_history() -> None:
@@ -582,7 +588,7 @@ def test_step_customer_said_calls_tool_then_tool_returned_continues_history() ->
         "role": "tool",
         "tool_call_id": "call_a",
         "name": "get_user",
-        "content": '{"user_id": "u1", "name": "Ada"}',
+        "content": wrap_tool_result('{"user_id": "u1", "name": "Ada"}'),
     }
     assert "Look up the user." not in json.dumps(messages[1])
 
@@ -791,8 +797,8 @@ def test_invalid_call_feedback_uses_provider_feedback_prefix() -> None:
         "tool",
         "user",
     ]
-    assert messages[2]["content"] == canonical_json(
-        {"status": "invalid", "error": "unknown tool 'delete_everything'"}
+    assert messages[2]["content"] == wrap_tool_result(
+        canonical_json({"status": "invalid", "error": "unknown tool 'delete_everything'"})
     )
     assert messages[3]["content"] == (
         FEEDBACK_PREFIX + "The call to 'delete_everything' was rejected before reaching any tool: "
@@ -1722,7 +1728,7 @@ def test_exceptions_from_ports_become_fail(setup: str, expected_error: str) -> N
             "guardrail.evaluated",
             "error.raised",
         ],
-        "consume": ["approval.decided", "error.raised"],
+        "consume": ["approval.decided", "guardrail.evaluated", "error.raised"],
         "guard": [
             "observation.received",
             "llm.completed",

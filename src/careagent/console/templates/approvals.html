@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% set active = 'approvals' %}
+{% block title %}Approvals · CareAgent console{% endblock %}
+{% block content %}
+<h1>Approvals</h1>
+<p>
+  <a href="/approvals">Pending only</a> ·
+  <a href="/approvals?all=true">All requests</a> ·
+  <button type="button" hx-get="/approvals" hx-select="main" hx-target="main" hx-swap="outerHTML">Refresh</button>
+</p>
+{% if error %}<p class="error">{{ error }}</p>{% endif %}
+{% if not items %}
+<p class="muted">No approval requests.</p>
+{% endif %}
+{% for item in items %}
+<div class="card">
+  <p>
+    <strong>Approval:</strong> {{ item.row.approval_id }} ·
+    <strong>Status:</strong> {{ item.row.status }} ·
+    <strong>Session:</strong> {{ item.row.session_id }}
+  </p>
+  <p><strong>Tool:</strong> {{ item.row.tool }}</p>
+  <p><strong>Arguments:</strong> <code>{{ item.row.arguments }}</code></p>
+  {% if item.row.final_arguments %}<p><strong>Final arguments:</strong> <code>{{ item.row.final_arguments }}</code></p>{% endif %}
+  <p><strong>Amount:</strong> {% if item.request.amount_usd is not none %}${{ '%.2f'|format(item.request.amount_usd) }}{% else %}unknown (over threshold){% endif %}</p>
+  <p><strong>Risk:</strong> {{ item.request.risk_reason or '-' }}</p>
+  <p><strong>Thought:</strong> {{ item.request.thought or '-' }}</p>
+  <p><strong>Last customer message:</strong> {{ item.request.last_customer_message or '-' }}</p>
+  <p>
+    <strong>Expires:</strong> {{ item.expires_at }} ·
+    <strong>Time left:</strong>
+    <span class="countdown" data-expires-at="{{ item.expires_at }}">{{ item.seconds_left }}s</span>
+  </p>
+  {% if item.row.reason %}<p><strong>Reason:</strong> {{ item.row.reason }}</p>{% endif %}
+  {% if item.row.status == 'pending' %}
+  <form method="post" action="/approvals/{{ item.row.approval_id }}/decide">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="decision" value="approve">
+    <label>Reason <input type="text" name="reason" value=""></label>
+    <button type="submit">Approve</button>
+  </form>
+  <form method="post" action="/approvals/{{ item.row.approval_id }}/decide">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="decision" value="reject">
+    <label>Reason <input type="text" name="reason" value=""></label>
+    <button type="submit">Reject</button>
+  </form>
+  <form method="post" action="/approvals/{{ item.row.approval_id }}/decide">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="decision" value="edit">
+    <label>Replacement arguments (JSON)
+      <textarea name="arguments">{{ item.row.arguments|tojson }}</textarea>
+    </label>
+    <label>Reason <input type="text" name="reason" value=""></label>
+    <button type="submit">Edit &amp; approve</button>
+  </form>
+  {% endif %}
+</div>
+{% endfor %}
+<script>
+document.querySelectorAll('.countdown').forEach(function (el) {
+  var expires = Date.parse(el.dataset.expiresAt);
+  function tick() {
+    var left = Math.floor((expires - Date.now()) / 1000);
+    el.textContent = left > 0 ? left + 's' : 'expired';
+  }
+  tick();
+  setInterval(tick, 1000);
+});
+</script>
+{% endblock %}
