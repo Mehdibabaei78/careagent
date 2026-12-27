@@ -1,7 +1,8 @@
 llm:
   model: null            # required for live use, any model name; no default on purpose
+  fallback_models: []    # optional models tried in order when the primary fails
   # Any OpenAI-compatible provider: set base_url and api_key here or, better,
-  # in .env (LLM_BASE_URL, LLM_API_KEY, LLM_MODEL). Example:
+  # in .env (LLM_BASE_URL, LLM_API_KEY, LLM_MODEL, LLM_FALLBACK_MODELS). Example:
   # base_url: https://api.example.com/v1
   # api_key: keep this in .env, never commit a key
   base_url: null

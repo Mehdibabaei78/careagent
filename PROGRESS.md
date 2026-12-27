@@ -301,6 +301,12 @@ implemented because they require API keys and explicit user approval (SPEC Part 
   Jinja2 autoescape escapes all dynamic text (traces can contain untrusted customer text).
   Chat sessions are in-memory in the single server process; approvals/traces/reports persist
   under `runs/`.
+- **Provider settings and model fallback.** `.env` settings (`LLM_BASE_URL`,
+  `LLM_API_KEY`, `LLM_MODEL`, `LLM_FALLBACK_MODELS`) and the console Chat form configure
+  any OpenAI-compatible provider; the form saves to `.env` and applies to the next chat
+  without a restart. `LLM_MODEL` accepts a comma-separated fallback list and
+  `LLM_FALLBACK_MODELS` adds more. The client tries models in order, gives each the
+  normal retry budget, and never shows keys in the UI, logs, traces or config dumps.
 - **Coverage edge tests.** `tests/unit/test_guard_edges.py` and
   `tests/unit/test_hitl_edges.py` cover malformed facts, limit boundaries, rule branches,
   impact-estimator branches, risk policy modes, handoff edge inputs, approval state

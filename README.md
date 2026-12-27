@@ -53,6 +53,19 @@ names also work: `CAREAGENT_LLM__BASE_URL`, `CAREAGENT_LLM__API_KEY`,
 written to logs, traces, reports or config hashes. Restart the CLI or console
 after a change.
 
+To fall back across several models, list them in order. The agent tries the
+first model and, if it fails, moves to the next one; each model keeps the
+normal retry limit (`llm.max_attempts`, four by default):
+
+```text
+LLM_MODEL=local-fast,local-strong
+LLM_FALLBACK_MODELS=local-small
+```
+
+A comma-separated `LLM_MODEL` also works on its own, and the console form
+accepts the same comma-separated list. `LLM_FALLBACK_MODELS` or
+`llm.fallback_models` adds fallbacks after the primary model.
+
 The provider must expose an OpenAI-compatible chat completions endpoint
 (`POST <base_url>/chat/completions`). Native LiteLLM providers still work with
 their own environment variables, for example `ANTHROPIC_API_KEY` and a

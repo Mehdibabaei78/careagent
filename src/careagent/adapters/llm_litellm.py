@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import random
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
 import litellm
@@ -128,6 +128,7 @@ class LiteLLMClient:
         self,
         model: str | None,
         *,
+        fallback_models: Sequence[str] | None = None,
         base_url: str | None = None,
         api_key: str | None = None,
         args: Mapping[str, Any] | None = None,
@@ -149,7 +150,8 @@ class LiteLLMClient:
             )
         if timeout_seconds < 1:
             raise ValueError(f"timeout_seconds must be at least 1, got {timeout_seconds}")
-        self.model = model
+        self.model = model.strip() if isinstance(model, str) and model.strip() else None
+        self.fallback_models = _clean_models(fallback_models or ())
         self.base_url = base_url.strip() if isinstance(base_url, str) and base_url.strip() else None
         self.api_key = api_key.strip() if isinstance(api_key, str) and api_key.strip() else None
         self.args: dict[str, Any] = dict(args or {})
@@ -169,6 +171,7 @@ class LiteLLMClient:
         """Build a client from the ``llm`` section of the application config."""
         return cls(
             config.model,
+            fallback_models=config.fallback_models,
             base_url=config.base_url,
             api_key=config.api_key,
             args=config.args,
@@ -201,43 +204,72 @@ class LiteLLMClient:
         kwargs.setdefault("num_retries", 0)
         return kwargs
 
+    def _models_for_request(self, request: LLMRequest) -> list[str]:
+        """Resolve the model chain for one request.
+
+        An explicit request model that differs from the configured primary model
+        (for example a benchmark judge model) uses only that model. Otherwise the
+        primary model runs first and the fallback models follow in order.
+        """
+        requested = request.model.strip() if isinstance(request.model, str) else ""
+        if requested and self.model and requested != self.model:
+            return [requested]
+        return _clean_models([self.model or requested, *self.fallback_models])
+
     def complete(self, request: LLMRequest) -> LLMReply:
-        """Call the provider, retrying transient failures per FR-R13."""
-        model = request.model or self.model
-        if not model:
+        """Call the provider, retrying transient failures per FR-R13.
+
+        Each model gets the retry budget in order. The first successful reply is
+        returned; when all models fail, ``LLMUnavailable`` names every failure.
+        """
+        models = self._models_for_request(request)
+        if not models:
             raise LLMUnavailable(
                 "no LLM model configured: set LLM_MODEL in .env, llm.model in "
                 "config/default.yaml or pass --model"
             )
-        kwargs = self.build_kwargs(request, model=model)
         completion = self._completion if self._completion is not None else litellm.completion
         attempts_allowed = min(self.max_attempts, MAX_ATTEMPTS_LIMIT)
-        retries = 0
+        failures: list[str] = []
+        failed_calls = 0
         elapsed_seconds = 0.0
         last_exc: BaseException | None = None
-        for attempt in range(1, attempts_allowed + 1):
-            started = self._clock()
-            try:
-                response = completion(**kwargs)
-            except Exception as exc:
+        for model in models:
+            kwargs = self.build_kwargs(request, model=model)
+            for attempt in range(1, attempts_allowed + 1):
+                started = self._clock()
+                try:
+                    response = completion(**kwargs)
+                except Exception as exc:
+                    elapsed_seconds += max(self._clock() - started, 0.0)
+                    failed_calls += 1
+                    last_exc = exc
+                    if not is_transient_error(exc):
+                        failures.append(
+                            f"model call to {model!r} failed permanently "
+                            f"({type(exc).__name__}: {exc})"
+                        )
+                        break
+                    if attempt >= attempts_allowed:
+                        failures.append(
+                            f"model call to {model!r} failed after {attempts_allowed} attempts "
+                            f"({type(exc).__name__}: {exc})"
+                        )
+                        break
+                    self._sleep(backoff_delay(attempt, self._rng))
+                    continue
                 elapsed_seconds += max(self._clock() - started, 0.0)
-                if not is_transient_error(exc):
-                    raise LLMUnavailable(
-                        f"model call to {model!r} failed permanently ({type(exc).__name__}: {exc})"
-                    ) from exc
-                last_exc = exc
-                if attempt >= attempts_allowed:
+                latency_ms = round(elapsed_seconds * 1000)
+                try:
+                    return self._parse_response(
+                        response, latency_ms=latency_ms, retries=failed_calls
+                    )
+                except LLMUnavailable as exc:
+                    last_exc = exc
+                    failed_calls += 1
+                    failures.append(str(exc))
                     break
-                self._sleep(backoff_delay(attempt, self._rng))
-                retries += 1
-                continue
-            elapsed_seconds += max(self._clock() - started, 0.0)
-            latency_ms = round(elapsed_seconds * 1000)
-            return self._parse_response(response, latency_ms=latency_ms, retries=retries)
-        raise LLMUnavailable(
-            f"model call to {model!r} failed after {attempts_allowed} attempts "
-            f"({type(last_exc).__name__}: {last_exc})"
-        ) from last_exc
+        raise LLMUnavailable("; ".join(failures)) from last_exc
 
     # -- response parsing ---------------------------------------------------
 
@@ -299,6 +331,17 @@ def _litellm_cost(response: Any) -> float | None:
         return float(hidden_cost)
     cost: float | None = litellm.completion_cost(completion_response=response)
     return cost
+
+
+def _clean_models(models: Iterable[str]) -> list[str]:
+    """Strip blank and duplicate model names, keeping their order."""
+    cleaned: list[str] = []
+    for raw in models:
+        if isinstance(raw, str):
+            name = raw.strip()
+            if name and name not in cleaned:
+                cleaned.append(name)
+    return cleaned
 
 
 def _as_int(value: Any) -> int:

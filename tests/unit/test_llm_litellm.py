@@ -495,6 +495,103 @@ def test_litellm_accepts_four_attempts_as_the_maximum() -> None:
     assert client.max_attempts == 4
 
 
+def test_litellm_fallback_models_are_tried_in_order_after_permanent_failure() -> None:
+    """A permanent failure on one model falls back to the next configured model."""
+    completion = FakeCompletion(
+        [
+            _status_error("NotFoundError", 404),
+            provider_reply(content="from backup", finish_reason="stop", model="backup-model"),
+        ]
+    )
+    client = make_client(
+        completion,
+        sleeps=[],
+        fallback_models=[" backup-model ", "backup-model"],
+        cost_fn=lambda _r: None,
+    )
+    result = client.complete(make_request())
+    assert result.content == "from backup"
+    assert result.retries == 1
+    assert [call["model"] for call in completion.calls] == ["test/model-a", "backup-model"]
+
+
+def test_litellm_fallback_after_retries_and_all_models_fail_message() -> None:
+    """Each model gets its retry budget; when all fail the error names each one."""
+    sleeps: list[float] = []
+    completion = FakeCompletion(
+        [
+            TimeoutError("p1"),
+            _status_error("ServiceUnavailableError", 503),
+            TimeoutError("b1"),
+            TimeoutError("b2"),
+        ]
+    )
+    client = make_client(
+        completion,
+        sleeps=sleeps,
+        max_attempts=2,
+        fallback_models=["backup-model"],
+    )
+    with pytest.raises(LLMUnavailable) as excinfo:
+        client.complete(make_request())
+    message = str(excinfo.value)
+    assert "test/model-a" in message
+    assert "backup-model" in message
+    assert "2 attempts" in message
+    assert [call["model"] for call in completion.calls] == [
+        "test/model-a",
+        "test/model-a",
+        "backup-model",
+        "backup-model",
+    ]
+    assert len(sleeps) == 2
+
+
+def test_litellm_malformed_reply_falls_back_and_from_config_copies_models() -> None:
+    """A malformed reply moves to the fallback; config copies the model chain."""
+    completion = FakeCompletion(
+        [
+            SimpleNamespace(choices=[]),
+            provider_reply(content="ok", finish_reason="stop", model="backup-model"),
+        ]
+    )
+    client = make_client(completion, fallback_models=["backup-model"], cost_fn=lambda _r: None)
+    assert client.complete(make_request()).content == "ok"
+    assert [call["model"] for call in completion.calls] == ["test/model-a", "backup-model"]
+
+    config = LLMConfig(model="primary", fallback_models=["backup", "third"])
+    configured = LiteLLMClient.from_config(config)
+    assert configured.model == "primary"
+    assert configured.fallback_models == ["backup", "third"]
+
+
+def test_litellm_explicit_request_model_skips_fallback_chain() -> None:
+    """A request model different from the primary calls only that model."""
+    completion = FakeCompletion([provider_reply(content="judge", finish_reason="stop")])
+    client = make_client(completion, fallback_models=["backup-model"])
+    client.complete(make_request(model="judge-model"))
+    assert [call["model"] for call in completion.calls] == ["judge-model"]
+
+
+def test_litellm_fallback_without_primary_uses_request_model_then_fallbacks() -> None:
+    """Without a configured primary the request model starts the chain."""
+    completion = FakeCompletion(
+        [
+            _status_error("BadRequestError", 400),
+            provider_reply(content="ok", finish_reason="stop", model="backup-model"),
+        ]
+    )
+    client = make_client(
+        completion,
+        model=None,
+        sleeps=[],
+        fallback_models=["backup-model"],
+        cost_fn=lambda _r: None,
+    )
+    assert client.complete(make_request(model="requested")).content == "ok"
+    assert [call["model"] for call in completion.calls] == ["requested", "backup-model"]
+
+
 def _status_error(name: str, status_code: int) -> Exception:
     cls = type(name, (Exception,), {"status_code": status_code})
     return cls(f"{name} {status_code}")

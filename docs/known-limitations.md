@@ -21,12 +21,18 @@ model or explicit user approval.
 ## Custom model providers
 
 - Any OpenAI-compatible endpoint that serves `POST <base_url>/chat/completions`
-  is supported. A provider that only offers the OpenAI Responses API (and no
+  is supported. Model fallback is done by CareAgent on the client side; the
+  provider's own routing, if any, is used as configured on the provider. A provider that only offers the OpenAI Responses API (and no
   chat completions endpoint) is not supported yet.
 - `LLM_BASE_URL`, `LLM_API_KEY` and `LLM_MODEL` configure the agent's model
-  client. In a benchmark run, τ-bench's user simulator and NL-assertion judge
-  still use their own provider environment variables (for example
-  `OPENAI_API_KEY`), so point those at the same provider when needed; this path
+  client. `LLM_MODEL` accepts a comma-separated list, and
+  `LLM_FALLBACK_MODELS` adds fallback models. The client tries each model in
+  order and gives each one the normal retry limit, so a fallback chain can
+  make more than four provider calls. A separate request model (for example a
+  benchmark judge override) uses only that model. In a benchmark run,
+  τ-bench's user simulator and NL-assertion judge still use their own provider
+  environment variables (for example `OPENAI_API_KEY`) and do not use this
+  fallback chain, so point those at the same provider when needed; this path
   has not been tested against a live endpoint.
 
 ## Cost estimate and run cap

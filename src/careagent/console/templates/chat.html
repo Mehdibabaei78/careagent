@@ -4,15 +4,15 @@
 {% block content %}
 <h1>Chat</h1>
 <div class="card">
-  <p><strong>Provider:</strong> {{ llm_model }} · <strong>Base URL:</strong> {{ llm_base_url }} · <strong>API key:</strong> {{ 'configured' if llm_key_configured else 'not set' }}</p>
-  <p class="muted">Set <code>LLM_BASE_URL</code>, <code>LLM_API_KEY</code> and <code>LLM_MODEL</code> below, or edit <code>.env</code> directly (or <code>llm.base_url</code> and <code>llm.model</code> in <code>config/default.yaml</code>). The form saves to <code>.env</code> and takes effect for the next chat you start. Never paste a key into chat.</p>
+  <p><strong>Provider:</strong> {{ llm_models }} · <strong>Base URL:</strong> {{ llm_base_url }} · <strong>API key:</strong> {{ 'configured' if llm_key_configured else 'not set' }}</p>
+  <p class="muted">Set <code>LLM_BASE_URL</code>, <code>LLM_API_KEY</code> and <code>LLM_MODEL</code> below, or edit <code>.env</code> directly (or <code>llm.base_url</code>, <code>llm.model</code> and <code>llm.fallback_models</code> in <code>config/default.yaml</code>). Separate models with commas to try them as a fallback chain. The form saves to <code>.env</code> and takes effect for the next chat you start. Never paste a key into chat.</p>
 </div>
 <div class="card">
   <h2>Provider settings</h2>
   <form method="post" action="/settings/llm">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <p><label>Base URL <input type="text" name="base_url" value="{{ llm_base_url if llm_base_url != 'provider default' else '' }}" placeholder="https://api.example.com/v1" size="40"></label></p>
-    <p><label>Model <input type="text" name="model" value="{{ llm_model if llm_model != 'not set' else '' }}" placeholder="model name" size="40"></label></p>
+    <p><label>Models <input type="text" name="model" value="{{ llm_models if llm_models != 'not set' else '' }}" placeholder="model-a, model-b (fallback order)" size="40"></label></p>
     <p><label>API key <input type="password" name="api_key" value="" placeholder="{{ 'leave blank to keep the saved key' if llm_key_configured else 'sk-...' }}" autocomplete="off" size="40"></label></p>
     <button type="submit">Save provider</button>
     <span class="muted">Saved to <code>.env</code>. Leave the key blank to keep the saved key.</span>

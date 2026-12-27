@@ -38,6 +38,7 @@ def test_defaults_without_config_file(tmp_path: Path, monkeypatch: pytest.Monkey
     monkeypatch.chdir(tmp_path)
     config = load_config(None, env={})
     assert config.llm.model is None
+    assert config.llm.fallback_models == []
     assert config.llm.base_url is None
     assert config.llm.api_key is None
     assert config.llm.args == {}
@@ -161,6 +162,7 @@ def test_unknown_yaml_key_is_reported_with_file_key_and_allowed(tmp_path: Path) 
         "api_key",
         "args",
         "base_url",
+        "fallback_models",
         "max_attempts",
         "model",
         "timeout_seconds",
@@ -168,7 +170,8 @@ def test_unknown_yaml_key_is_reported_with_file_key_and_allowed(tmp_path: Path) 
     )
     assert str(error) == (
         f"Config error in {path}: key 'llm.modle': unknown key "
-        "(allowed: api_key, args, base_url, max_attempts, model, timeout_seconds, tool_choice)"
+        "(allowed: api_key, args, base_url, fallback_models, max_attempts, model, "
+        "timeout_seconds, tool_choice)"
     )
 
 
@@ -534,6 +537,54 @@ def test_provider_env_aliases_and_precedence() -> None:
     assert explicit.llm.model == "explicit-model"
     assert explicit.llm.base_url == "http://127.0.0.1:9999/v1"
     assert explicit.llm.api_key == "sk-explicit"
+
+
+def test_provider_fallback_models_from_env_yaml_and_model_list(tmp_path: Path) -> None:
+    """LLM_MODEL may list models; fallbacks parse from env and YAML in order."""
+    comma_list = load_config(
+        None,
+        env={
+            "LLM_MODEL": " acme-1, acme-2, , acme-1 ",
+            "LLM_BASE_URL": "http://127.0.0.1:4000/v1",
+            "LLM_API_KEY": "sk-local",
+        },
+    )
+    assert comma_list.llm.model == "acme-1"
+    assert comma_list.llm.fallback_models == ["acme-2"]
+    assert comma_list.llm.model_candidates == ["acme-1", "acme-2"]
+
+    alias = load_config(
+        None,
+        env={"LLM_MODEL": "acme-1", "LLM_FALLBACK_MODELS": "acme-2, acme-3, acme-1"},
+    )
+    assert alias.llm.model == "acme-1"
+    assert alias.llm.fallback_models == ["acme-2", "acme-3"]
+
+    explicit = load_config(
+        None,
+        env={
+            "CAREAGENT_LLM__MODEL": "explicit-model",
+            "CAREAGENT_LLM__FALLBACK_MODELS": "explicit-2, explicit-3",
+            "LLM_FALLBACK_MODELS": "ignored-model",
+        },
+    )
+    assert explicit.llm.model == "explicit-model"
+    assert explicit.llm.fallback_models == ["explicit-2", "explicit-3"]
+
+    path = _write(
+        tmp_path / "config.yaml",
+        """
+llm:
+  model: yaml-primary
+  fallback_models: [yaml-2, yaml-3, yaml-2]
+""",
+    )
+    yaml_config = load_config(path, env={})
+    assert yaml_config.llm.model == "yaml-primary"
+    assert yaml_config.llm.fallback_models == ["yaml-2", "yaml-3"]
+
+    empty = load_config(None, env={"LLM_FALLBACK_MODELS": "   "})
+    assert empty.llm.fallback_models == []
 
 
 def test_provider_api_key_is_hidden_and_base_url_is_validated(tmp_path: Path) -> None:

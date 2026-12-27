@@ -36,6 +36,7 @@ from careagent.config import (
     load_config,
     load_domain_config,
     save_dotenv_values,
+    split_model_list,
 )
 from careagent.core.errors import CareAgentError
 from careagent.core.models import ApprovalDecision
@@ -255,6 +256,7 @@ def create_app(
         cfg: AppConfig = app.state.config
         return {
             "llm_model": cfg.llm.model or "not set",
+            "llm_models": ", ".join(cfg.llm.model_candidates) or "not set",
             "llm_base_url": cfg.llm.base_url or "provider default",
             "llm_key_configured": bool(cfg.llm.api_key),
         }
@@ -389,7 +391,9 @@ def create_app(
     ) -> Response:
         cfg: AppConfig = app.state.config
         clean_base = base_url.strip() or None
-        clean_model = model.strip() or None
+        clean_models = split_model_list(model)
+        clean_model = clean_models[0] if clean_models else None
+        clean_fallback = clean_models[1:]
         clean_key = api_key.strip() or None
         if clean_base is not None and not clean_base.startswith(("http://", "https://")):
             return render(
@@ -406,6 +410,7 @@ def create_app(
         updates: dict[str, str] = {
             "LLM_BASE_URL": clean_base or "",
             "LLM_MODEL": clean_model or "",
+            "LLM_FALLBACK_MODELS": ",".join(clean_fallback),
         }
         if clean_key is not None:
             updates["LLM_API_KEY"] = clean_key
@@ -433,6 +438,7 @@ def create_app(
             update={
                 "base_url": clean_base,
                 "model": clean_model,
+                "fallback_models": clean_fallback,
                 "api_key": clean_key if clean_key is not None else cfg.llm.api_key,
             }
         )

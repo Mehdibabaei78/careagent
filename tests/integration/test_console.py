@@ -276,6 +276,54 @@ def test_console_provider_settings_save_to_dotenv_and_apply(
     assert "Could not save" in failed.text
 
 
+def test_console_provider_settings_accept_comma_separated_fallback_models(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """FR-I4: the Chat form accepts a comma-separated model fallback list."""
+    for name in ("LLM_MODEL", "LLM_FALLBACK_MODELS", "LLM_BASE_URL", "LLM_API_KEY"):
+        monkeypatch.setenv(name, "")
+    runs_dir = tmp_path / "runs"
+    env_file = tmp_path / ".env"
+    app = create_app(
+        config=AppConfig(),
+        runs_dir=runs_dir,
+        store=ApprovalStore(runs_dir / "approvals.sqlite3"),
+        dotenv_path=env_file,
+    )
+    client = TestClient(app)
+    token = _csrf(client)
+    saved = client.post(
+        "/settings/llm",
+        data={
+            "base_url": "http://127.0.0.1:4000/v1",
+            "model": "local-fast, local-strong, local-small",
+            "api_key": "sk-local",
+            "csrf_token": token,
+        },
+        follow_redirects=True,
+    )
+    assert saved.status_code == 200
+    assert "local-fast" in saved.text
+    assert "local-small" in saved.text
+    assert app.state.config.llm.model == "local-fast"
+    assert app.state.config.llm.fallback_models == ["local-strong", "local-small"]
+    text = env_file.read_text(encoding="utf-8")
+    assert "LLM_MODEL=local-fast" in text
+    assert "LLM_FALLBACK_MODELS=local-strong,local-small" in text
+    assert os.environ["LLM_MODEL"] == "local-fast"
+    assert os.environ["LLM_FALLBACK_MODELS"] == "local-strong,local-small"
+
+    cleared = client.post(
+        "/settings/llm",
+        data={"base_url": "http://127.0.0.1:4000/v1", "model": "local-fast", "csrf_token": token},
+        follow_redirects=True,
+    )
+    assert cleared.status_code == 200
+    assert app.state.config.llm.fallback_models == []
+    assert 'LLM_FALLBACK_MODELS=""' in env_file.read_text(encoding="utf-8")
+    assert "LLM_FALLBACK_MODELS" not in os.environ
+
+
 def test_console_chat_page_shows_provider_guide_without_api_key(tmp_path: Path) -> None:
     """FR-I4: Chat shows the configured provider and how to change it, never the key."""
     config = AppConfig(

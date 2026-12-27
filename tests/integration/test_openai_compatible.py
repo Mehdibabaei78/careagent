@@ -49,8 +49,12 @@ class MockOpenAIHandler(BaseHTTPRequestHandler):
             }
         )
         reply = self.__class__.replies.pop(0)
+        status = 200
+        if isinstance(reply, dict) and "_status" in reply:
+            status = int(reply["_status"])
+            reply = reply.get("body", {})
         payload = json.dumps(reply).encode("utf-8")
-        self.send_response(200)
+        self.send_response(status)
         self.send_header("content-type", "application/json")
         self.send_header("content-length", str(len(payload)))
         self.end_headers()
@@ -193,3 +197,44 @@ def test_custom_base_url_full_chat_turn_with_mock_domain(
     last = sent["body"]["messages"][-1]
     assert last["role"] == "user"
     assert "Hello, I need help." in last["content"]
+
+
+def test_custom_base_url_falls_back_to_next_model_in_list(
+    repo_root: Path, openai_server: tuple[str, type[MockOpenAIHandler]]
+) -> None:
+    """LLM_MODEL=a,b uses b when a fails; the provider receives both requests."""
+    base_url, handler = openai_server
+    handler.replies = [
+        {
+            "_status": 400,
+            "body": {"error": {"message": "model a not loaded", "type": "invalid_request"}},
+        },
+        _reply("Hello from the backup model."),
+    ]
+    config = load_config(
+        repo_root / "config" / "default.yaml",
+        env={
+            "LLM_BASE_URL": base_url,
+            "LLM_API_KEY": "sk-mock-provider-key",
+            "LLM_MODEL": "acme-primary, acme-backup",
+        },
+    )
+    assert config.llm.model_candidates == ["acme-primary", "acme-backup"]
+    client = LiteLLMClient.from_config(config.llm)
+    session = build_chat_session(
+        "mock",
+        client,
+        model=config.llm.model or "",
+        tool_choice=config.llm.tool_choice,
+        llm_args=config.llm.args,
+    )
+    try:
+        answer = session.send("Hello")
+    finally:
+        session.close()
+
+    assert answer == "Hello from the backup model."
+    assert [request["body"]["model"] for request in handler.requests] == [
+        "acme-primary",
+        "acme-backup",
+    ]

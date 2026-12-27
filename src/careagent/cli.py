@@ -134,6 +134,11 @@ def _check_llm_settings(repo_root: Path, env: Mapping[str, str]) -> list[DoctorC
             config.llm.model or "not set (use LLM_MODEL or llm.model)",
         ),
         DoctorCheck(
+            "llm.fallback_models",
+            "OK",
+            ", ".join(config.llm.fallback_models) or "not set (optional)",
+        ),
+        DoctorCheck(
             "llm.base_url",
             "OK" if config.llm.base_url else "WARN",
             "set" if config.llm.base_url else "not set (provider default)",

@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Literal, get_args, get_origin
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 from pydantic_core import ErrorDetails
 
 from careagent.core.models import ToolKind
@@ -31,9 +31,20 @@ DOTENV_PATH = Path(".env")
 # take precedence over these aliases.
 _LLM_ENV_ALIASES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("model", ("LLM_MODEL",)),
+    ("fallback_models", ("LLM_FALLBACK_MODELS",)),
     ("base_url", ("LLM_BASE_URL", "OPENAI_BASE_URL")),
     ("api_key", ("LLM_API_KEY", "OPENAI_API_KEY")),
 )
+
+
+def split_model_list(value: str) -> list[str]:
+    """Split a comma-separated model list, dropping blanks and duplicates."""
+    models: list[str] = []
+    for raw in value.split(","):
+        name = raw.strip()
+        if name and name not in models:
+            models.append(name)
+    return models
 
 
 ApprovalMode = Literal["never", "always", "over_threshold"]
@@ -60,6 +71,7 @@ class LLMConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     model: str | None = None
+    fallback_models: list[str] = Field(default_factory=list)
     base_url: str | None = None
     # Never shown in repr, logs, traces or model_dump (config hashes).
     api_key: str | None = Field(default=None, repr=False, exclude=True)
@@ -75,6 +87,41 @@ class LLMConfig(BaseModel):
             stripped = value.strip()
             return stripped or None
         return value
+
+    @field_validator("fallback_models", mode="before")
+    @classmethod
+    def _normalize_fallback_models(cls, value: Any) -> Any:
+        if value is None:
+            return []
+        if isinstance(value, str):
+            return split_model_list(value)
+        if isinstance(value, (list, tuple)):
+            models: list[str] = []
+            for item in value:
+                if not isinstance(item, str):
+                    return value
+                name = item.strip()
+                if name and name not in models:
+                    models.append(name)
+            return models
+        return value
+
+    @model_validator(mode="after")
+    def _normalize_model_chain(self) -> LLMConfig:
+        if self.model and "," in self.model:
+            names = split_model_list(self.model)
+            if names:
+                self.model = names[0]
+                extra = [name for name in names[1:] if name not in self.fallback_models]
+                self.fallback_models = [*extra, *self.fallback_models]
+        if self.model:
+            self.fallback_models = [name for name in self.fallback_models if name != self.model]
+        return self
+
+    @property
+    def model_candidates(self) -> list[str]:
+        """Models in fallback order: the primary model first, then fallbacks."""
+        return ([self.model] if self.model else []) + list(self.fallback_models)
 
     @field_validator("base_url")
     @classmethod
@@ -409,7 +456,12 @@ def _env_overrides(env: Mapping[str, str]) -> dict[str, Any]:
         path = [section, *[part.lower() for part in parts[1:]]]
         if any(not part for part in path):
             continue
-        if path[0] == "llm" and path[-1] in ("model", "base_url", "api_key"):
+        if path[0] == "llm" and path[-1] in (
+            "model",
+            "fallback_models",
+            "base_url",
+            "api_key",
+        ):
             # Provider strings must stay text even when they look like numbers.
             value: Any = raw_value.strip() or None
         else:
