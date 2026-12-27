@@ -18,6 +18,7 @@ from careagent.config import (
     load_domain_config,
     load_dotenv_into_environ,
     parse_dotenv,
+    save_dotenv_values,
 )
 
 DOMAINS = ("airline", "retail", "telecom", "mock")
@@ -584,6 +585,41 @@ def test_dotenv_parser_and_loader(tmp_path: Path) -> None:
         "LLM_BASE_URL": "https://acme.example/v1",
     }
     assert load_dotenv_into_environ(tmp_path / "missing.env", environ={}) == {}
+
+
+def test_save_dotenv_values_updates_preserves_and_roundtrips(tmp_path: Path) -> None:
+    """Provider settings saved from the console keep comments and other keys."""
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "# my settings\nLLM_MODEL=old\nOTHER=keep\nexport LLM_BASE_URL=old-url\n",
+        encoding="utf-8",
+    )
+    save_dotenv_values(
+        env_file,
+        {
+            "LLM_MODEL": "acme-1",
+            "LLM_BASE_URL": "https://acme.example/v1",
+            "LLM_API_KEY": 'sk With # and "quotes"',
+        },
+    )
+    parsed = parse_dotenv(env_file.read_text(encoding="utf-8"))
+    assert parsed == {
+        "OTHER": "keep",
+        "LLM_MODEL": "acme-1",
+        "LLM_BASE_URL": "https://acme.example/v1",
+        "LLM_API_KEY": 'sk With # and "quotes"',
+    }
+    assert "# my settings" in env_file.read_text(encoding="utf-8")
+    assert "export LLM_BASE_URL" not in env_file.read_text(encoding="utf-8")
+    assert not list(tmp_path.glob("*.tmp"))
+
+    empty = tmp_path / "new" / ".env"
+    empty.parent.mkdir()
+    save_dotenv_values(empty, {"LLM_MODEL": "acme-1", "LLM_API_KEY": ""})
+    assert parse_dotenv(empty.read_text(encoding="utf-8")) == {
+        "LLM_MODEL": "acme-1",
+        "LLM_API_KEY": "",
+    }
 
 
 def test_allowed_values_helper_covers_annotation_shapes() -> None:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -182,6 +183,97 @@ def test_console_pages_render_with_vendored_htmx(tmp_path: Path) -> None:
     assert "htmx" in script.text
     assert client.get("/nope").status_code == 404
     assert "Refresh" in client.get("/approvals").text
+
+
+def test_console_provider_settings_save_to_dotenv_and_apply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """FR-I4: the Chat settings form saves provider values to .env and uses them."""
+    for name in ("LLM_MODEL", "LLM_BASE_URL", "LLM_API_KEY"):
+        monkeypatch.setenv(name, "")
+    runs_dir = tmp_path / "runs"
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "# my provider\nLLM_MODEL=old-model\nOTHER=keep\nLLM_MODEL=dup\n", encoding="utf-8"
+    )
+    app = create_app(
+        config=AppConfig(llm={"model": "old-model"}),
+        runs_dir=runs_dir,
+        store=ApprovalStore(runs_dir / "approvals.sqlite3"),
+        dotenv_path=env_file,
+    )
+    client = TestClient(app)
+    page = client.get("/chat")
+    assert "/settings/llm" in page.text
+    assert "Provider settings" in page.text
+    token = _csrf(client)
+    assert client.post("/settings/llm", data={"model": "new"}).status_code == 403
+    bad = client.post(
+        "/settings/llm",
+        data={"base_url": "ftp://bad", "model": "new", "csrf_token": token},
+    )
+    assert bad.status_code == 400
+    assert "must start with http:// or https://" in bad.text
+    assert "LLM_MODEL=old-model" in env_file.read_text(encoding="utf-8")
+
+    saved = client.post(
+        "/settings/llm",
+        data={
+            "base_url": " https://acme.example/v1 ",
+            "model": "acme-1",
+            "api_key": "sk-new-secret",
+            "csrf_token": token,
+        },
+        follow_redirects=True,
+    )
+    assert saved.status_code == 200
+    assert "acme-1" in saved.text
+    assert "https://acme.example/v1" in saved.text
+    assert "configured" in saved.text
+    assert "sk-new-secret" not in saved.text
+    text = env_file.read_text(encoding="utf-8")
+    assert "# my provider" in text
+    assert "OTHER=keep" in text
+    assert text.count("LLM_MODEL=") == 1
+    assert "LLM_MODEL=acme-1" in text
+    assert "LLM_BASE_URL=https://acme.example/v1" in text
+    assert "LLM_API_KEY=sk-new-secret" in text
+    assert app.state.config.llm.model == "acme-1"
+    assert app.state.config.llm.base_url == "https://acme.example/v1"
+    assert app.state.config.llm.api_key == "sk-new-secret"
+    assert os.environ["LLM_MODEL"] == "acme-1"
+    assert os.environ["LLM_BASE_URL"] == "https://acme.example/v1"
+    assert os.environ["LLM_API_KEY"] == "sk-new-secret"
+
+    changed = client.post(
+        "/settings/llm",
+        data={"base_url": "", "model": "acme-2", "api_key": "", "csrf_token": token},
+        follow_redirects=True,
+    )
+    assert changed.status_code == 200
+    assert "acme-2" in changed.text
+    assert "provider default" in changed.text
+    assert app.state.config.llm.model == "acme-2"
+    assert app.state.config.llm.base_url is None
+    assert app.state.config.llm.api_key == "sk-new-secret"
+    assert "LLM_API_KEY=sk-new-secret" in env_file.read_text(encoding="utf-8")
+    assert 'LLM_BASE_URL=""' in env_file.read_text(encoding="utf-8")
+    assert os.environ["LLM_MODEL"] == "acme-2"
+    assert "LLM_BASE_URL" not in os.environ
+
+    broken = create_app(
+        config=AppConfig(),
+        runs_dir=runs_dir,
+        store=ApprovalStore(runs_dir / "approvals.sqlite3"),
+        dotenv_path=tmp_path,
+    )
+    broken_client = TestClient(broken)
+    failed = broken_client.post(
+        "/settings/llm",
+        data={"model": "x", "csrf_token": _csrf(broken_client)},
+    )
+    assert failed.status_code == 400
+    assert "Could not save" in failed.text
 
 
 def test_console_chat_page_shows_provider_guide_without_api_key(tmp_path: Path) -> None:

@@ -29,7 +29,14 @@ from careagent.bench.report import (
     render_html,
 )
 from careagent.chat import HELP_TEXT, ChatError, parse_do
-from careagent.config import AppConfig, ConfigError, load_config, load_domain_config
+from careagent.config import (
+    DOTENV_PATH,
+    AppConfig,
+    ConfigError,
+    load_config,
+    load_domain_config,
+    save_dotenv_values,
+)
 from careagent.core.errors import CareAgentError
 from careagent.core.models import ApprovalDecision
 from careagent.core.ports import Clock, SystemClock
@@ -171,6 +178,7 @@ def create_app(
     session_factory: ChatSessionFactory | None = None,
     token: str | None = None,
     clock: Clock | None = None,
+    dotenv_path: str | Path | None = None,
 ) -> FastAPI:
     """Build the console app with injectable config, store, clock and chat factory."""
     try:
@@ -187,6 +195,7 @@ def create_app(
     app.state.config = cfg
     app.state.clock = clock_obj
     app.state.token = token
+    app.state.dotenv_path = Path(dotenv_path) if dotenv_path is not None else DOTENV_PATH
     app.state.chat_sessions = {}
     app.state.session_factory = session_factory or _default_session_factory(cfg)
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -370,6 +379,68 @@ def create_app(
         response = RedirectResponse("/chat", status_code=303)
         response.delete_cookie(CHAT_COOKIE)
         return response
+
+    @app.post("/settings/llm", dependencies=[Depends(require_csrf)])
+    def settings_llm(
+        request: Request,
+        base_url: str = Form(""),
+        model: str = Form(""),
+        api_key: str = Form(""),
+    ) -> Response:
+        cfg: AppConfig = app.state.config
+        clean_base = base_url.strip() or None
+        clean_model = model.strip() or None
+        clean_key = api_key.strip() or None
+        if clean_base is not None and not clean_base.startswith(("http://", "https://")):
+            return render(
+                request,
+                "chat.html",
+                {
+                    "entry": chat_entry(request),
+                    "domains": ("airline", "retail", "telecom", "mock"),
+                    "error": "Base URL must start with http:// or https://.",
+                    **provider_context(),
+                },
+                status_code=400,
+            )
+        updates: dict[str, str] = {
+            "LLM_BASE_URL": clean_base or "",
+            "LLM_MODEL": clean_model or "",
+        }
+        if clean_key is not None:
+            updates["LLM_API_KEY"] = clean_key
+        env_path: Path = app.state.dotenv_path
+        try:
+            save_dotenv_values(env_path, updates)
+        except OSError as exc:
+            return render(
+                request,
+                "chat.html",
+                {
+                    "entry": chat_entry(request),
+                    "domains": ("airline", "retail", "telecom", "mock"),
+                    "error": f"Could not save {env_path}: {exc}",
+                    **provider_context(),
+                },
+                status_code=400,
+            )
+        for name, value in updates.items():
+            if value:
+                os.environ[name] = value
+            else:
+                os.environ.pop(name, None)
+        new_llm = cfg.llm.model_copy(
+            update={
+                "base_url": clean_base,
+                "model": clean_model,
+                "api_key": clean_key if clean_key is not None else cfg.llm.api_key,
+            }
+        )
+        new_config = cfg.model_copy(update={"llm": new_llm})
+        app.state.config = new_config
+        if session_factory is None:
+            app.state.session_factory = _default_session_factory(new_config)
+        return RedirectResponse("/chat", status_code=303)
 
     # -- Approvals ----------------------------------------------------------
 

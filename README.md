@@ -41,8 +41,11 @@ LLM_API_KEY=sk-your-key
 LLM_MODEL=provider-model-name
 ```
 
-The base URL must include `/v1` when the provider expects it. The CLI loads
-`.env` at startup; real environment variables win over `.env` values. These
+The base URL must include `/v1` when the provider expects it. You can also
+fill the **Provider settings** form on the console Chat page: it saves these
+three values to `.env` and applies them to the next chat you start, without
+manual editing or a restart. The CLI loads `.env` at startup; real environment
+variables win over `.env` values. These
 names also work: `CAREAGENT_LLM__BASE_URL`, `CAREAGENT_LLM__API_KEY`,
 `CAREAGENT_LLM__MODEL`, and the fallback names `OPENAI_BASE_URL` and
 `OPENAI_API_KEY`. You can also set `llm.base_url`, `llm.api_key` and

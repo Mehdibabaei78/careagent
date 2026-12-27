@@ -7,6 +7,7 @@ error is reported with the source file, the dotted key and the allowed values.
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Mapping, MutableMapping
 from datetime import datetime
@@ -467,7 +468,14 @@ def parse_dotenv(text: str) -> dict[str, str]:
             quote = value[0]
             value = value[1:-1]
             if quote == '"':
-                value = value.replace("\\n", "\n").replace("\\r", "\r").replace("\\t", "\t")
+                value = (
+                    value.replace("\\\\", "\\x00")
+                    .replace('\\"', '"')
+                    .replace("\\n", "\n")
+                    .replace("\\r", "\r")
+                    .replace("\\t", "\t")
+                    .replace("\x00", "\\")
+                )
         elif " #" in value:
             value = value.split(" #", 1)[0].rstrip()
         values[name] = value
@@ -491,6 +499,45 @@ def load_dotenv_into_environ(
             target[name] = value
             loaded[name] = value
     return loaded
+
+
+def save_dotenv_values(path: Path | str, updates: Mapping[str, str]) -> None:
+    """Write KEY=VALUE updates to a .env file, keeping comments and other keys.
+
+    Existing keys are replaced in place, duplicate lines for an updated key are
+    dropped, and new keys are appended. Values are escaped when needed.
+    """
+    target = Path(path)
+    lines = target.read_text(encoding="utf-8").splitlines() if target.is_file() else []
+    pending = {name: value for name, value in updates.items()}
+    output: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        candidate = (
+            stripped[len("export ") :].lstrip() if stripped.startswith("export ") else stripped
+        )
+        name = candidate.split("=", 1)[0].strip() if "=" in candidate else ""
+        if name in pending:
+            value = pending.pop(name)
+            output.append(f"{name}={_dotenv_value(value)}")
+            continue
+        if name in updates:
+            continue
+        output.append(line)
+    for name, value in pending.items():
+        output.append(f"{name}={_dotenv_value(value)}")
+    content = "\n".join(output)
+    if content:
+        content += "\n"
+    tmp = target.with_name(target.name + ".tmp")
+    tmp.write_text(content, encoding="utf-8")
+    os.replace(tmp, target)
+
+
+def _dotenv_value(value: str) -> str:
+    if value and value == value.strip() and not any(char in value for char in " \t\"'#"):
+        return value
+    return json.dumps(value, ensure_ascii=False)
 
 
 def _deep_merge(base: Mapping[str, Any], override: Mapping[str, Any]) -> dict[str, Any]:
