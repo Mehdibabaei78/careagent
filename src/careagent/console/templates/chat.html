@@ -5,7 +5,7 @@
 <h1>Chat</h1>
 <div class="card">
   <p><strong>Provider:</strong> {{ llm_models }} · <strong>Base URL:</strong> {{ llm_base_url }} · <strong>API key:</strong> {{ 'configured' if llm_key_configured else 'not set' }}</p>
-  <p class="muted">Set <code>LLM_BASE_URL</code>, <code>LLM_API_KEY</code> and <code>LLM_MODEL</code> below, or edit <code>.env</code> directly (or <code>llm.base_url</code>, <code>llm.model</code> and <code>llm.fallback_models</code> in <code>config/default.yaml</code>). Separate models with commas to try them as a fallback chain. The form saves to <code>.env</code> and takes effect for the next chat you start. Never paste a key into chat.</p>
+  <p class="muted">Set <code>LLM_BASE_URL</code>, <code>LLM_API_KEY</code> and <code>LLM_MODEL</code> below, or edit <code>.env</code> directly (or <code>llm.base_url</code>, <code>llm.model</code> and <code>llm.fallback_models</code> in <code>config/default.yaml</code>). Separate models with commas to try them as a fallback chain. The form saves to <code>.env</code> and takes effect for the next chat you start. Never paste a key into chat. No provider handy? Set Models to <code>fake</code> for the offline demo: a scripted model with no network or key (each domain replays a scripted scenario: airline task 1, retail, telecom and mock).</p>
 </div>
 <div class="card">
   <h2>Provider settings</h2>

@@ -307,7 +307,23 @@ implemented because they require API keys and explicit user approval (SPEC Part 
   without a restart. `LLM_MODEL` accepts a comma-separated fallback list and
   `LLM_FALLBACK_MODELS` adds more. The client tries models in order, gives each the
   normal retry budget, and never shows keys in the UI, logs, traces or config dumps.
+- **Console offline demo model.** Setting the console model to `fake` (FR-I4) runs the
+  chat against a scripted `FakeLLM` with no provider, network or API key: airline
+  task 1 replays the guard e2e script (lookup, reservation, blocked ineligible
+  `cancel_reservation`, polite refusal) so Chat, guard, approvals wiring and traces
+  can be exercised offline. Each other domain replays its own scripted scenario:
+  retail authenticates Noah Brown and is blocked cancelling another customer's
+  order (`RET-OWNERSHIP`), telecom identifies John Smith and is blocked refuelling
+  5 GB (`TEL-REFUEL-MAX`), and mock creates a task successfully; other tasks get
+  plain scripted replies. Covered by
+  `test_console_chat_fake_model_runs_offline_demo` and
+  `test_console_chat_fake_model_domain_scenarios`. Added 2026-12-27 after the
+  configured provider returned `llm_unavailable` in a live console test.
 - **Coverage edge tests.** `tests/unit/test_guard_edges.py` and
   `tests/unit/test_hitl_edges.py` cover malformed facts, limit boundaries, rule branches,
   impact-estimator branches, risk policy modes, handoff edge inputs, approval state
   transitions and views to satisfy NFR-3 branch thresholds.
+- **Redaction fixed point.** A Hypothesis counterexample on 2026-12-27 showed that
+  redacting a DOB beside a phone candidate could expose the phone number only on a
+  second pass. PII redaction now repeats to a fixed point (bounded at ten passes),
+  covered by `test_redaction_is_idempotent_when_dob_shortens_phone_candidate` (FR-O6).

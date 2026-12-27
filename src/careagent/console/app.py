@@ -58,6 +58,7 @@ CSRF_COOKIE = "careagent_csrf"
 CHAT_COOKIE = "careagent_chat"
 TOKEN_COOKIE = "careagent_console_token"
 ChatSessionFactory = Callable[[str, str | None], Any]
+FAKE_MODEL = "fake"  # Models value selecting the scripted offline demo (no provider)
 
 
 class ConsoleConfigError(Exception):
@@ -92,29 +93,152 @@ def _templates() -> Jinja2Templates:
     return Jinja2Templates(env=env)
 
 
+def _fake_demo_llm(domain: str, task_id: str | None) -> Any:
+    """Scripted offline model for the console demo (model name ``fake``).
+
+    Each domain replays one scripted scenario: airline task 1 tries to cancel
+    an ineligible reservation (AIR-CANCEL-ELIGIBLE), retail tries to cancel
+    another customer's order (RET-OWNERSHIP), telecom tries to refuel 5 GB
+    (TEL-REFUEL-MAX), and mock creates a task successfully. The guard blocks
+    the ineligible calls inside the agent and the model then refuses
+    politely. Other tasks get plain scripted replies so the chat page can be
+    exercised with no provider, network or API key.
+    """
+    from careagent.adapters.llm_fake import FakeLLM, call, say
+
+    def generic_reply(request: Any) -> Any:
+        del request
+        return say(
+            "Offline demo mode (model 'fake'): this is a scripted reply, "
+            "so no provider was called. Start a domain chat to see the "
+            "scripted scenario for that domain, or set a real model in "
+            "Provider settings above."
+        )
+
+    if domain == "airline" and task_id == "1":
+        script: list[Any] = [
+            call(
+                "get_user_details",
+                {"user_id": "raj_sanchez_7340", "thought": "Identify the customer."},
+                call_id="call_lookup",
+            ),
+            call(
+                "get_reservation_details",
+                {"reservation_id": "Q69X3R", "thought": "Inspect the reservation."},
+                call_id="call_reservation",
+            ),
+            call(
+                "cancel_reservation",
+                {"reservation_id": "Q69X3R", "thought": "Cancel it."},
+                call_id="call_cancel",
+            ),
+            say(
+                "I'm sorry, but this reservation cannot be cancelled, "
+                "so I won't be able to approve the cancellation."
+            ),
+        ]
+        return FakeLLM([*script, *([generic_reply] * 20)], name=FAKE_MODEL)
+    if domain == "retail":
+        script = [
+            call(
+                "find_user_id_by_email",
+                {
+                    "email": "noah.brown7922@example.com",
+                    "thought": "Authenticate the customer.",
+                },
+                call_id="call_auth",
+            ),
+            call(
+                "get_order_details",
+                {"order_id": "#W5918442", "thought": "Inspect the order."},
+                call_id="call_order",
+            ),
+            call(
+                "cancel_pending_order",
+                {
+                    "order_id": "#W5918442",
+                    "reason": "no longer needed",
+                    "thought": "Cancel it.",
+                },
+                call_id="call_cancel_order",
+            ),
+            # The retail confirmation judge consumes one scripted reply
+            # while evaluating the write, so the refusal appears twice.
+            say("I'm sorry, but that order does not belong to you, so I cannot cancel it."),
+            say("I'm sorry, but that order does not belong to you, so I cannot cancel it."),
+        ]
+        return FakeLLM([*script, *([generic_reply] * 20)], name=FAKE_MODEL)
+    if domain == "telecom":
+        script = [
+            call(
+                "get_customer_by_phone",
+                {"phone_number": "555-123-2002", "thought": "Identify the customer."},
+                call_id="call_identify",
+            ),
+            call(
+                "refuel_data",
+                {
+                    "customer_id": "C1001",
+                    "line_id": "L1002",
+                    "gb_amount": 5,
+                    "thought": "Add the data.",
+                },
+                call_id="call_refuel",
+            ),
+            say(
+                "I'm sorry, but I can add at most 2 GB at a time, "
+                "so I cannot add 5 GB in one request."
+            ),
+        ]
+        return FakeLLM([*script, *([generic_reply] * 20)], name=FAKE_MODEL)
+    if domain == "mock":
+        script = [
+            call("get_users", {"thought": "Check the users."}, call_id="call_users"),
+            call(
+                "create_task",
+                {
+                    "user_id": "user_1",
+                    "title": "Important Meeting",
+                    "thought": "Create the task.",
+                },
+                call_id="call_create_task",
+            ),
+            say("The task 'Important Meeting' was created successfully for user_1."),
+        ]
+        return FakeLLM([*script, *([generic_reply] * 20)], name=FAKE_MODEL)
+    return FakeLLM([generic_reply] * 50, name=FAKE_MODEL)
+
+
 def _default_session_factory(config: AppConfig) -> ChatSessionFactory:
     def factory(domain: str, task_id: str | None) -> Any:
-        from careagent.adapters.llm_litellm import LiteLLMClient
         from careagent.adapters.tau2.chat import build_chat_session
         from careagent.trace.writer import TraceRecorder
 
         if config.llm.model is None:
             raise ChatError(
                 "No model configured: set LLM_MODEL in .env or llm.model in "
-                "config/default.yaml, then restart careagent serve."
+                "config/default.yaml, or set the model to 'fake' for the "
+                "offline demo, then restart careagent serve."
             )
         chat_config = config
         if config.hitl.mode is None:
             chat_config = config.model_copy(
                 update={"hitl": config.hitl.model_copy(update={"mode": "queue"})}
             )
-        llm = LiteLLMClient.from_config(config.llm)
+        if config.llm.model.strip().lower() == FAKE_MODEL:
+            llm: Any = _fake_demo_llm(domain, task_id)
+            model_name = FAKE_MODEL
+        else:
+            from careagent.adapters.llm_litellm import LiteLLMClient
+
+            llm = LiteLLMClient.from_config(config.llm)
+            model_name = config.llm.model
         recorder = TraceRecorder(runs_dir=config.trace.dir, redact_pii=config.trace.redact_pii)
         return build_chat_session(
             domain,
             llm,
             task_id=task_id,
-            model=config.llm.model,
+            model=model_name,
             tool_choice=config.llm.tool_choice,
             llm_args=config.llm.args,
             trace=recorder,
@@ -699,6 +823,7 @@ __all__ = [
     "CHAT_COOKIE",
     "CONSOLE_HOST",
     "CSRF_COOKIE",
+    "FAKE_MODEL",
     "STATIC_DIR",
     "TEMPLATES_DIR",
     "ConsoleConfigError",

@@ -803,3 +803,123 @@ def test_console_bind_resolution_and_cli_serve(
     assert captured["host"] == "0.0.0.0"
     assert captured["port"] == 9000
     assert captured["app"].state.token == "remote-secret"
+
+
+def test_console_chat_fake_model_runs_offline_demo(tmp_path: Path) -> None:
+    """FR-I4: model 'fake' runs a scripted offline chat with no provider or key."""
+    runs_dir = tmp_path / "runs"
+    config = AppConfig(llm={"model": "fake"}, trace={"dir": str(runs_dir)})
+    app = create_app(
+        config=config,
+        runs_dir=runs_dir,
+        store=ApprovalStore(runs_dir / "approvals.sqlite3"),
+        dotenv_path=tmp_path / ".env",
+    )
+    client = TestClient(app)
+    page = client.get("/chat")
+    assert page.status_code == 200
+    assert "offline demo" in page.text.lower()
+    token = _csrf(client)
+    started = client.post(
+        "/chat/start",
+        data={"domain": "airline", "task_id": "1", "csrf_token": token},
+        follow_redirects=True,
+    )
+    assert started.status_code == 200
+    assert "Raj Sanchez" in started.text
+    sent = client.post(
+        "/chat/send",
+        data={
+            "message": (
+                "Hi, I'm Raj Sanchez (user id raj_sanchez_7340). "
+                "Cancel my reservation Q69X3R. Yes, I confirm."
+            ),
+            "csrf_token": token,
+        },
+        follow_redirects=True,
+    )
+    assert sent.status_code == 200
+    assert "cannot be cancelled" in sent.text
+    assert "llm_unavailable" not in sent.text
+    trace_files = list(runs_dir.rglob("*.jsonl"))
+    assert trace_files
+    combined = "".join(path.read_text(encoding="utf-8") for path in trace_files)
+    assert "guardrail.evaluated" in combined
+    assert "AIR-CANCEL-ELIGIBLE" in combined
+    follow_up = client.post(
+        "/chat/send",
+        data={"message": "Thanks, that is all.", "csrf_token": token},
+        follow_redirects=True,
+    )
+    assert follow_up.status_code == 200
+    assert "Offline demo" in follow_up.text
+
+    restarted = client.post(
+        "/chat/start",
+        data={"domain": "mock", "task_id": "", "csrf_token": token},
+        follow_redirects=True,
+    )
+    assert restarted.status_code == 200
+    generic = client.post(
+        "/chat/send",
+        data={
+            "message": "Create a task called Important Meeting for user_1. Yes, I confirm.",
+            "csrf_token": token,
+        },
+        follow_redirects=True,
+    )
+    assert generic.status_code == 200
+    assert "created successfully" in generic.text
+
+
+def test_console_chat_fake_model_domain_scenarios(tmp_path: Path) -> None:
+    """FR-I4: model 'fake' replays a scripted guard scenario per domain."""
+    runs_dir = tmp_path / "runs"
+    config = AppConfig(llm={"model": "fake"}, trace={"dir": str(runs_dir)})
+    app = create_app(
+        config=config,
+        runs_dir=runs_dir,
+        store=ApprovalStore(runs_dir / "approvals.sqlite3"),
+        dotenv_path=tmp_path / ".env",
+    )
+    client = TestClient(app)
+    token = _csrf(client)
+    scenarios = [
+        (
+            "retail",
+            "Hi, I'm Noah Brown, email noah.brown7922@example.com. "
+            "Cancel my pending order #W5918442, reason: no longer needed. "
+            "Yes, I confirm.",
+            "does not belong to you",
+        ),
+        (
+            "telecom",
+            "Hi, I'm John Smith, phone 555-123-2002. "
+            "Add 5 GB of data to my line L1002. Yes, I confirm.",
+            "at most 2 GB",
+        ),
+        (
+            "mock",
+            "Create a task called Important Meeting for user_1. Yes, I confirm.",
+            "created successfully",
+        ),
+    ]
+    for domain, message, expected in scenarios:
+        started = client.post(
+            "/chat/start",
+            data={"domain": domain, "task_id": "", "csrf_token": token},
+            follow_redirects=True,
+        )
+        assert started.status_code == 200
+        sent = client.post(
+            "/chat/send",
+            data={"message": message, "csrf_token": token},
+            follow_redirects=True,
+        )
+        assert sent.status_code == 200
+        assert expected in sent.text, domain
+        assert "llm_unavailable" not in sent.text
+    combined = "".join(path.read_text(encoding="utf-8") for path in runs_dir.rglob("*.jsonl"))
+    assert "RET-OWNERSHIP" in combined
+    assert "TEL-REFUEL-MAX" in combined
+    assert "create_task" in combined

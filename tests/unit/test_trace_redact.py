@@ -219,3 +219,10 @@ def test_property_redaction_removes_secrets_and_is_idempotent(fragments: list[st
                 assert secret not in once
     if "user@example.com" in fragments:
         assert "user@example.com" not in redact_text(text, pii=True)
+
+
+def test_redaction_is_idempotent_when_dob_shortens_phone_candidate() -> None:
+    """FR-O6: redacting a DOB must not expose a phone number on a second pass."""
+    once = redact_text("5551234567 42 1985-06-15", pii=True)
+    assert once == "[REDACTED_PHONE] [REDACTED_DOB]"
+    assert redact_text(once, pii=True) == once

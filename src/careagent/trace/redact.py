@@ -135,7 +135,14 @@ def redact_text(text: str, *, pii: bool) -> str:
     """Redact secrets from text; also redact PII when pii is true."""
     result = _redact_secrets(text)
     if pii:
-        result = _redact_pii(result)
+        # One replacement can shorten a neighbouring candidate enough for a
+        # later pattern to match (for example, a DOB beside a phone number).
+        # Repeat to a fixed point so redaction is idempotent.
+        for _ in range(10):
+            redacted = _redact_pii(result)
+            if redacted == result:
+                break
+            result = redacted
     return result
 
 
