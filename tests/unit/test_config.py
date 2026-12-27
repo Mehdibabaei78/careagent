@@ -16,6 +16,8 @@ from careagent.config import (
     allowed_values,
     load_config,
     load_domain_config,
+    load_dotenv_into_environ,
+    parse_dotenv,
 )
 
 DOMAINS = ("airline", "retail", "telecom", "mock")
@@ -35,6 +37,8 @@ def test_defaults_without_config_file(tmp_path: Path, monkeypatch: pytest.Monkey
     monkeypatch.chdir(tmp_path)
     config = load_config(None, env={})
     assert config.llm.model is None
+    assert config.llm.base_url is None
+    assert config.llm.api_key is None
     assert config.llm.args == {}
     assert config.llm.tool_choice == "required"
     assert config.llm.timeout_seconds == 120
@@ -111,7 +115,6 @@ def test_env_vars_outside_config_sections_are_ignored(tmp_path: Path) -> None:
         "CAREAGENT_LLM": "bare-value",
         "CAREAGENT_": "empty",
         "CAREAGENT_LLM____": "empty-part",
-        "OPENAI_API_KEY": "ignored-too",
         "CAREAGENT_UNKNOWN__THING": "ignored-section",
     }
     config = load_config(None, env=env)
@@ -153,10 +156,18 @@ def test_unknown_yaml_key_is_reported_with_file_key_and_allowed(tmp_path: Path) 
     error = excinfo.value
     assert error.file == str(path)
     assert error.key == "llm.modle"
-    assert error.allowed == ("args", "max_attempts", "model", "timeout_seconds", "tool_choice")
+    assert error.allowed == (
+        "api_key",
+        "args",
+        "base_url",
+        "max_attempts",
+        "model",
+        "timeout_seconds",
+        "tool_choice",
+    )
     assert str(error) == (
         f"Config error in {path}: key 'llm.modle': unknown key "
-        "(allowed: args, max_attempts, model, timeout_seconds, tool_choice)"
+        "(allowed: api_key, args, base_url, max_attempts, model, timeout_seconds, tool_choice)"
     )
 
 
@@ -480,6 +491,99 @@ def test_tool_kind_looks_up_declared_kind_and_defaults_to_write() -> None:
     assert config.tool_kind("calc") is ToolKind.GENERIC
     assert config.tool_kind("handoff") is ToolKind.TRANSFER
     assert config.tool_kind("never_declared") is ToolKind.WRITE
+
+
+def test_provider_env_aliases_and_precedence() -> None:
+    """LLM_MODEL/LLM_BASE_URL/LLM_API_KEY work; CAREAGENT_LLM__* and LLM_* win."""
+    aliases = load_config(
+        None,
+        env={
+            "LLM_MODEL": "acme-1",
+            "LLM_BASE_URL": "https://acme.example/v1",
+            "LLM_API_KEY": "sk-acme",
+            "OPENAI_BASE_URL": "https://fallback.example/v1",
+            "OPENAI_API_KEY": "sk-fallback",
+        },
+    )
+    assert aliases.llm.model == "acme-1"
+    assert aliases.llm.base_url == "https://acme.example/v1"
+    assert aliases.llm.api_key == "sk-acme"
+
+    fallback = load_config(
+        None,
+        env={
+            "OPENAI_BASE_URL": "https://fallback.example/v1",
+            "OPENAI_API_KEY": "sk-fallback",
+        },
+    )
+    assert fallback.llm.base_url == "https://fallback.example/v1"
+    assert fallback.llm.api_key == "sk-fallback"
+
+    explicit = load_config(
+        None,
+        env={
+            "CAREAGENT_LLM__MODEL": "explicit-model",
+            "CAREAGENT_LLM__BASE_URL": "http://127.0.0.1:9999/v1",
+            "CAREAGENT_LLM__API_KEY": "sk-explicit",
+            "LLM_MODEL": "alias-model",
+            "LLM_BASE_URL": "https://alias.example/v1",
+            "LLM_API_KEY": "sk-alias",
+        },
+    )
+    assert explicit.llm.model == "explicit-model"
+    assert explicit.llm.base_url == "http://127.0.0.1:9999/v1"
+    assert explicit.llm.api_key == "sk-explicit"
+
+
+def test_provider_api_key_is_hidden_and_base_url_is_validated(tmp_path: Path) -> None:
+    """The key is excluded from repr/dump, and base_url must be http(s)."""
+    path = _write(
+        tmp_path / "config.yaml",
+        """
+llm:
+  model: acme-1
+  base_url: https://acme.example/v1
+  api_key: sk-secret-value
+""",
+    )
+    config = load_config(path, env={})
+    assert config.llm.api_key == "sk-secret-value"
+    assert "sk-secret-value" not in config.model_dump_json()
+    assert "sk-secret-value" not in repr(config)
+
+    bad = _write(tmp_path / "bad.yaml", "llm:\n  base_url: ftp://nope\n")
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(bad, env={})
+    assert excinfo.value.key == "llm.base_url"
+    assert "http:// or https://" in str(excinfo.value)
+
+
+def test_dotenv_parser_and_loader(tmp_path: Path) -> None:
+    """A .env file parses simple lines and never overrides real env vars."""
+    text = (
+        "# comment\n"
+        "LLM_MODEL=acme-1\n"
+        "export LLM_API_KEY='sk-quoted'\n"
+        'LLM_BASE_URL="https://acme.example/v1"\n'
+        "BROKEN LINE\n"
+        "=ignored\n"
+    )
+    assert parse_dotenv(text) == {
+        "LLM_MODEL": "acme-1",
+        "LLM_API_KEY": "sk-quoted",
+        "LLM_BASE_URL": "https://acme.example/v1",
+    }
+    env_file = tmp_path / ".env"
+    env_file.write_text(text, encoding="utf-8")
+    environ: dict[str, str] = {"LLM_MODEL": "from-real-env"}
+    loaded = load_dotenv_into_environ(env_file, environ=environ)
+    assert environ["LLM_MODEL"] == "from-real-env"
+    assert environ["LLM_API_KEY"] == "sk-quoted"
+    assert loaded == {
+        "LLM_API_KEY": "sk-quoted",
+        "LLM_BASE_URL": "https://acme.example/v1",
+    }
+    assert load_dotenv_into_environ(tmp_path / "missing.env", environ={}) == {}
 
 
 def test_allowed_values_helper_covers_annotation_shapes() -> None:

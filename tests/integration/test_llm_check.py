@@ -219,8 +219,8 @@ def test_llm_check_cli_requires_a_model(monkeypatch: pytest.MonkeyPatch, repo_ro
 
     assert result.exit_code == 1
     assert (
-        "No model configured: pass --model or set llm.model in config/default.yaml."
-        in result.stderr
+        "No model configured: pass --model or set LLM_MODEL in .env or "
+        "llm.model in config/default.yaml." in result.stderr
     )
 
 

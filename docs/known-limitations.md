@@ -18,6 +18,17 @@ model or explicit user approval.
 - The failure analysis of at least 20 failed runs (Gate 5) depends on real
   benchmark results and is therefore pending with them.
 
+## Custom model providers
+
+- Any OpenAI-compatible endpoint that serves `POST <base_url>/chat/completions`
+  is supported. A provider that only offers the OpenAI Responses API (and no
+  chat completions endpoint) is not supported yet.
+- `LLM_BASE_URL`, `LLM_API_KEY` and `LLM_MODEL` configure the agent's model
+  client. In a benchmark run, τ-bench's user simulator and NL-assertion judge
+  still use their own provider environment variables (for example
+  `OPENAI_API_KEY`), so point those at the same provider when needed; this path
+  has not been tested against a live endpoint.
+
 ## Cost estimate and run cap
 
 - The estimate uses the Appendix F per-domain token means. Simulator and judge

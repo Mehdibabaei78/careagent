@@ -150,11 +150,11 @@ Windows; every `*_API_KEY` removed for the test run; no live model or paid call 
 
 ```text
 ruff check .                                    -> All checks passed! (exit 0)
-ruff format --check .                           -> 100 files already formatted (exit 0)
+ruff format --check .                           -> 101 files already formatted (exit 0)
 mypy --strict src                               -> Success: no issues found in 56 source files (exit 0)
-pytest -o addopts="" -q                        -> 517 passed, 1 warning in 137.58s (exit 0)  # NFR-2 < 3 min
+pytest -o addopts="" -q                        -> 525 passed, 2 warnings in 164.15s (exit 0)  # NFR-2 < 3 min
 pytest -o addopts="" -q --cov=careagent --cov-branch --cov-report=term-missing
-                                               -> 517 passed, 1 warning in 193.32s (exit 0)
+                                               -> 525 passed, 2 warnings in 203.66s (exit 0)
    TOTAL                                       -> 90% (NFR-3 >= 80% overall)
    core (branch)                               -> 94% (NFR-3 >= 90%)
    guard (branch)                              -> 95% (NFR-3 >= 90%)

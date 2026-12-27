@@ -91,7 +91,10 @@ def _default_session_factory(config: AppConfig) -> ChatSessionFactory:
         from careagent.trace.writer import TraceRecorder
 
         if config.llm.model is None:
-            raise ChatError("No model configured: set llm.model in config/default.yaml.")
+            raise ChatError(
+                "No model configured: set LLM_MODEL in .env or llm.model in "
+                "config/default.yaml, then restart careagent serve."
+            )
         chat_config = config
         if config.hitl.mode is None:
             chat_config = config.model_copy(
@@ -239,6 +242,14 @@ def create_app(
 
     # -- Chat ---------------------------------------------------------------
 
+    def provider_context() -> dict[str, Any]:
+        cfg: AppConfig = app.state.config
+        return {
+            "llm_model": cfg.llm.model or "not set",
+            "llm_base_url": cfg.llm.base_url or "provider default",
+            "llm_key_configured": bool(cfg.llm.api_key),
+        }
+
     @app.get("/")
     def index() -> Response:
         return RedirectResponse("/chat", status_code=303)
@@ -250,6 +261,7 @@ def create_app(
             "entry": entry,
             "domains": ("airline", "retail", "telecom", "mock"),
             "error": None,
+            **provider_context(),
         }
         return render(request, "chat.html", context)
 
@@ -276,6 +288,7 @@ def create_app(
                     "entry": None,
                     "domains": ("airline", "retail", "telecom", "mock"),
                     "error": str(exc),
+                    **provider_context(),
                 },
                 status_code=400,
             )
@@ -302,6 +315,7 @@ def create_app(
                     "entry": None,
                     "domains": ("airline", "retail", "telecom", "mock"),
                     "error": "Start a chat first.",
+                    **provider_context(),
                 },
                 status_code=400,
             )
@@ -341,6 +355,7 @@ def create_app(
             "entry": entry,
             "domains": ("airline", "retail", "telecom", "mock"),
             "error": None,
+            **provider_context(),
         }
         return render(request, "chat.html", context)
 

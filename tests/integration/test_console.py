@@ -184,6 +184,27 @@ def test_console_pages_render_with_vendored_htmx(tmp_path: Path) -> None:
     assert "Refresh" in client.get("/approvals").text
 
 
+def test_console_chat_page_shows_provider_guide_without_api_key(tmp_path: Path) -> None:
+    """FR-I4: Chat shows the configured provider and how to change it, never the key."""
+    config = AppConfig(
+        llm={
+            "model": "acme-1",
+            "base_url": "https://acme.example/v1",
+            "api_key": "sk-console-secret",
+        }
+    )
+    app = _make_app(tmp_path, config=config)
+    response = TestClient(app).get("/chat")
+    assert response.status_code == 200
+    assert "acme-1" in response.text
+    assert "https://acme.example/v1" in response.text
+    assert "LLM_BASE_URL" in response.text
+    assert "LLM_API_KEY" in response.text
+    assert "LLM_MODEL" in response.text
+    assert "configured" in response.text
+    assert "sk-console-secret" not in response.text
+
+
 def test_console_chat_flow_with_fake_session(tmp_path: Path) -> None:
     """FR-I4: starting a chat, sending messages and /commands work through HTTP."""
     sessions: list[FakeChatSession] = []

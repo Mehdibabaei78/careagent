@@ -30,9 +30,41 @@ runs used by `careagent bench replay`.
 τ-bench commit, data directory, configuration, which API keys exist — never
 their values).
 
+## Use any OpenAI-compatible provider
+
+Copy `.env.example` to `.env` and set the provider's base URL, API key and
+model name:
+
+```text
+LLM_BASE_URL=https://api.example.com/v1
+LLM_API_KEY=sk-your-key
+LLM_MODEL=provider-model-name
+```
+
+The base URL must include `/v1` when the provider expects it. The CLI loads
+`.env` at startup; real environment variables win over `.env` values. These
+names also work: `CAREAGENT_LLM__BASE_URL`, `CAREAGENT_LLM__API_KEY`,
+`CAREAGENT_LLM__MODEL`, and the fallback names `OPENAI_BASE_URL` and
+`OPENAI_API_KEY`. You can also set `llm.base_url`, `llm.api_key` and
+`llm.model` in `config/default.yaml`, but keys belong in `.env` and are never
+written to logs, traces, reports or config hashes. Restart the CLI or console
+after a change.
+
+The provider must expose an OpenAI-compatible chat completions endpoint
+(`POST <base_url>/chat/completions`). Native LiteLLM providers still work with
+their own environment variables, for example `ANTHROPIC_API_KEY` and a
+provider-prefixed model name such as `anthropic/claude-sonnet-4-5`.
+
+Check the connection without spending much:
+
+```text
+careagent doctor
+careagent llm check
+```
+
 ## First chat
 
-Offline chat needs a configured model in `config/default.yaml`:
+Chat needs a configured model (see the previous section):
 
 ```text
 careagent chat --domain airline --as-task 1
@@ -51,10 +83,11 @@ With a live model, `careagent llm check --model <name>` verifies tool calling an
 ## Console
 
 ```text
-careagent serve
+careagent serve --host 127.0.0.1 --port 8765
 ```
 
-Open `http://127.0.0.1:8000/`. The console has four server-rendered pages:
+On Windows you can also double-click `scripts/start-console.cmd`.
+Open `http://127.0.0.1:8765/`. The console has four server-rendered pages:
 
 - **Chat**: start a chat by domain and optional task id, send messages, run `/tools` and `/do`.
 - **Approvals**: pending requests with a live countdown and approve, reject and edit actions.
@@ -118,8 +151,11 @@ transaction, an edited request runs the guard again, and a request expires after
 
 Configuration lives in `config/default.yaml` and `config/domains/<domain>.yaml`.
 Precedence: CLI overrides > environment (`CAREAGENT_` prefix, `__` between
-sections) > YAML > defaults. Unknown keys are errors. API keys come from the
-environment only (`.env` is git-ignored); they are never logged or traced.
+sections) > YAML > defaults. Unknown keys are errors. Provider settings can
+come from `.env` (`LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`), the process
+environment, or YAML (`llm.base_url`, `llm.api_key`, `llm.model`). Keep keys
+in `.env` or the environment; `.env` is git-ignored, and keys are never logged
+or traced.
 
 ## Add a rule
 

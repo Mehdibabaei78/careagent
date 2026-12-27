@@ -128,6 +128,8 @@ class LiteLLMClient:
         self,
         model: str | None,
         *,
+        base_url: str | None = None,
+        api_key: str | None = None,
         args: Mapping[str, Any] | None = None,
         tool_choice: str = "required",
         timeout_seconds: int = 120,
@@ -148,6 +150,8 @@ class LiteLLMClient:
         if timeout_seconds < 1:
             raise ValueError(f"timeout_seconds must be at least 1, got {timeout_seconds}")
         self.model = model
+        self.base_url = base_url.strip() if isinstance(base_url, str) and base_url.strip() else None
+        self.api_key = api_key.strip() if isinstance(api_key, str) and api_key.strip() else None
         self.args: dict[str, Any] = dict(args or {})
         self.tool_choice = tool_choice
         self.timeout_seconds = timeout_seconds
@@ -165,6 +169,8 @@ class LiteLLMClient:
         """Build a client from the ``llm`` section of the application config."""
         return cls(
             config.model,
+            base_url=config.base_url,
+            api_key=config.api_key,
             args=config.args,
             tool_choice=config.tool_choice,
             timeout_seconds=config.timeout_seconds,
@@ -176,6 +182,11 @@ class LiteLLMClient:
         kwargs: dict[str, Any] = dict(self.args)
         kwargs.update(request.args)
         kwargs["model"] = model
+        if self.base_url is not None:
+            kwargs.setdefault("base_url", self.base_url)
+            kwargs.setdefault("custom_llm_provider", "openai")
+        if self.api_key is not None:
+            kwargs.setdefault("api_key", self.api_key)
         kwargs["messages"] = [
             {"role": "system", "content": request.system_prompt},
             *request.messages,
@@ -194,7 +205,10 @@ class LiteLLMClient:
         """Call the provider, retrying transient failures per FR-R13."""
         model = request.model or self.model
         if not model:
-            raise LLMUnavailable("no LLM model configured: set llm.model in config or pass --model")
+            raise LLMUnavailable(
+                "no LLM model configured: set LLM_MODEL in .env, llm.model in "
+                "config/default.yaml or pass --model"
+            )
         kwargs = self.build_kwargs(request, model=model)
         completion = self._completion if self._completion is not None else litellm.completion
         attempts_allowed = min(self.max_attempts, MAX_ATTEMPTS_LIMIT)

@@ -72,7 +72,9 @@ _SECRET_VALUE_PATTERNS: tuple[re.Pattern[str], ...] = (
 _EMAIL_RE: Final[re.Pattern[str]] = re.compile(
     r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"
 )
-_CARD_RE: Final[re.Pattern[str]] = re.compile(r"(?<![\d-])(?:\d[ -]?){12,18}\d(?![\d-])")
+_CARD_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?<![A-Za-z\d-])(?:\d[ -]?){12,18}\d(?![A-Za-z\d-])"
+)
 _PHONE_RE: Final[re.Pattern[str]] = re.compile(r"(?<![\w+])(?:\+?\d[\d ().-]{8,}\d)(?!\w)")
 _DOB_RES: tuple[re.Pattern[str], ...] = (
     re.compile(r"\b\d{4}[-/]\d{2}[-/]\d{2}\b"),

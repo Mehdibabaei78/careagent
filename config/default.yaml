@@ -1,5 +1,11 @@
 llm:
-  model: null            # required for live use, any LiteLLM name; no default on purpose
+  model: null            # required for live use, any model name; no default on purpose
+  # Any OpenAI-compatible provider: set base_url and api_key here or, better,
+  # in .env (LLM_BASE_URL, LLM_API_KEY, LLM_MODEL). Example:
+  # base_url: https://api.example.com/v1
+  # api_key: keep this in .env, never commit a key
+  base_url: null
+  api_key: null
   args: {}               # passed through, e.g. temperature or reasoning_effort
   tool_choice: required  # required | auto
   timeout_seconds: 120

@@ -3,6 +3,10 @@
 {% block title %}Chat · CareAgent console{% endblock %}
 {% block content %}
 <h1>Chat</h1>
+<div class="card">
+  <p><strong>Provider:</strong> {{ llm_model }} · <strong>Base URL:</strong> {{ llm_base_url }} · <strong>API key:</strong> {{ 'configured' if llm_key_configured else 'not set' }}</p>
+  <p class="muted">To use another OpenAI-compatible provider, set <code>LLM_BASE_URL</code>, <code>LLM_API_KEY</code> and <code>LLM_MODEL</code> in <code>.env</code> (or <code>llm.base_url</code> and <code>llm.model</code> in <code>config/default.yaml</code>), then restart <code>careagent serve</code>. Keep keys in <code>.env</code>; never paste a key into chat.</p>
+</div>
 {% if error %}<p class="error">{{ error }}</p>{% endif %}
 {% if not entry %}
 <div class="card">

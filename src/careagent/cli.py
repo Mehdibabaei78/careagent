@@ -24,6 +24,7 @@ from careagent.config import (
     ConfigError,
     load_config,
     load_domain_config,
+    load_dotenv_into_environ,
 )
 from careagent.core.ports import LLMPort
 from careagent.llm_check import run_llm_check
@@ -32,7 +33,7 @@ TAU2_COMMIT = "989d3285ae669e49503324bdb9981bf14fccedeb"
 TAU2_DIR = Path("vendor") / "tau2-bench"
 TAU2_DATA_DIR = TAU2_DIR / "data" / "tau2"
 DOMAINS = ("airline", "retail", "telecom", "mock")
-API_KEYS = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY")
+API_KEYS = ("LLM_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY")
 
 CheckStatus = Literal["OK", "WARN", "FAIL"]
 
@@ -121,6 +122,25 @@ def _check_api_keys(env: Mapping[str, str]) -> list[DoctorCheck]:
     return checks
 
 
+def _check_llm_settings(repo_root: Path, env: Mapping[str, str]) -> list[DoctorCheck]:
+    try:
+        config = load_config(repo_root / DEFAULT_CONFIG_PATH, env=env)
+    except ConfigError:
+        return []
+    return [
+        DoctorCheck(
+            "llm.model",
+            "OK" if config.llm.model else "WARN",
+            config.llm.model or "not set (use LLM_MODEL or llm.model)",
+        ),
+        DoctorCheck(
+            "llm.base_url",
+            "OK" if config.llm.base_url else "WARN",
+            "set" if config.llm.base_url else "not set (provider default)",
+        ),
+    ]
+
+
 def doctor_checks(
     *,
     repo_root: Path,
@@ -135,6 +155,7 @@ def doctor_checks(
         _check_tau2_commit(repo_root),
         _check_tau2_data(repo_root),
         _check_config(repo_root),
+        *_check_llm_settings(repo_root, env),
         *_check_api_keys(env),
     ]
 
@@ -292,7 +313,8 @@ def llm_check(
         chosen = model or config.llm.model
         if not chosen:
             typer.echo(
-                "No model configured: pass --model or set llm.model in config/default.yaml.",
+                "No model configured: pass --model or set LLM_MODEL in .env or "
+                "llm.model in config/default.yaml.",
                 err=True,
             )
             raise typer.Exit(code=1)
@@ -391,7 +413,10 @@ def bench_run(
             typer.echo("Run cancelled: pass --yes or confirm interactively.", err=True)
             raise typer.Exit(code=1)
     if config.llm.model is None:
-        typer.echo("No model configured: set llm.model in config/default.yaml.", err=True)
+        typer.echo(
+            "No model configured: set LLM_MODEL in .env or llm.model in config/default.yaml.",
+            err=True,
+        )
         raise typer.Exit(code=1)
     budgeted = BudgetedLLM(_build_llm(config), RunBudget(config.limits.usd_per_run))
     try:
@@ -709,6 +734,7 @@ def _ensure_utf8() -> None:
 
 def main() -> None:
     _ensure_utf8()
+    load_dotenv_into_environ()
     app()
 
 

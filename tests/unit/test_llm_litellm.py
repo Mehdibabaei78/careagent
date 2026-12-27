@@ -431,6 +431,8 @@ def test_litellm_from_config_copies_llm_config_values() -> None:
     """``from_config`` copies model, args, tool_choice and retry settings."""
     config = LLMConfig(
         model="test/model-b",
+        base_url="https://provider.example/v1",
+        api_key="sk-test-secret",
         args={"temperature": 0.3},
         tool_choice="auto",
         timeout_seconds=7,
@@ -438,12 +440,43 @@ def test_litellm_from_config_copies_llm_config_values() -> None:
     )
     client = LiteLLMClient.from_config(config)
     assert client.model == "test/model-b"
+    assert client.base_url == "https://provider.example/v1"
+    assert client.api_key == "sk-test-secret"
     assert client.args == {"temperature": 0.3}
     assert client.tool_choice == "auto"
     assert client.timeout_seconds == 7
     assert client.max_attempts == 2
     assert client.drop_params is True
     assert client.parallel_tool_calls is False
+    assert "sk-test-secret" not in config.model_dump_json()
+    assert "sk-test-secret" not in repr(config)
+
+
+def test_litellm_sends_custom_base_url_key_and_openai_provider() -> None:
+    """A custom base_url turns any model name into an OpenAI-compatible call."""
+    completion = FakeCompletion([provider_reply(content="hi", finish_reason="stop")])
+    client = make_client(
+        completion,
+        model="acme-fast-1",
+        base_url="https://provider.example/v1",
+        api_key="sk-test-secret",
+    )
+    client.complete(make_request(model="acme-fast-1"))
+    sent = completion.calls[0]
+    assert sent["base_url"] == "https://provider.example/v1"
+    assert sent["api_key"] == "sk-test-secret"
+    assert sent["custom_llm_provider"] == "openai"
+
+
+def test_litellm_omits_provider_overrides_when_not_configured() -> None:
+    """Without base_url/api_key the request keeps LiteLLM defaults."""
+    completion = FakeCompletion([provider_reply(content="hi", finish_reason="stop")])
+    client = make_client(completion)
+    client.complete(make_request())
+    sent = completion.calls[0]
+    assert "base_url" not in sent
+    assert "api_key" not in sent
+    assert "custom_llm_provider" not in sent
 
 
 def test_litellm_rejects_attempt_counts_above_four_or_invalid_timeout() -> None:

@@ -8,7 +8,7 @@ error is reported with the source file, the dotted key and the allowed values.
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
+from collections.abc import Mapping, MutableMapping
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
@@ -24,6 +24,15 @@ ENV_PREFIX = "CAREAGENT_"
 ENV_NESTED_DELIMITER = "__"
 DEFAULT_CONFIG_PATH = Path("config") / "default.yaml"
 DOMAINS_DIR = Path("config") / "domains"
+DOTENV_PATH = Path(".env")
+
+# Short provider settings; the CAREAGENT_LLM__* names and YAML still work and
+# take precedence over these aliases.
+_LLM_ENV_ALIASES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("model", ("LLM_MODEL",)),
+    ("base_url", ("LLM_BASE_URL", "OPENAI_BASE_URL")),
+    ("api_key", ("LLM_API_KEY", "OPENAI_API_KEY")),
+)
 
 
 ApprovalMode = Literal["never", "always", "over_threshold"]
@@ -50,10 +59,28 @@ class LLMConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     model: str | None = None
+    base_url: str | None = None
+    # Never shown in repr, logs, traces or model_dump (config hashes).
+    api_key: str | None = Field(default=None, repr=False, exclude=True)
     args: dict[str, Any] = Field(default_factory=dict)
     tool_choice: Literal["required", "auto"] = "required"
     timeout_seconds: int = Field(default=120, ge=1)
     max_attempts: int = Field(default=4, ge=1, le=4)
+
+    @field_validator("model", "base_url", "api_key", mode="before")
+    @classmethod
+    def _strip_llm_text(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            stripped = value.strip()
+            return stripped or None
+        return value
+
+    @field_validator("base_url")
+    @classmethod
+    def _valid_base_url(cls, value: str | None) -> str | None:
+        if value is not None and not value.startswith(("http://", "https://")):
+            raise ValueError("must start with http:// or https://")
+        return value
 
 
 class ReactConfig(BaseModel):
@@ -315,7 +342,12 @@ def _validation_error(exc: ValidationError, model: type[BaseModel], *, source: s
             allowed = tuple(part.strip(" '") for part in expected.split(" or "))
     detail = str(first["msg"])
     raw_input = first.get("input")
-    if isinstance(raw_input, (str, int, float, bool)) and str(raw_input) not in detail:
+    secret_field = key.endswith("api_key")
+    if (
+        not secret_field
+        and isinstance(raw_input, (str, int, float, bool))
+        and str(raw_input) not in detail
+    ):
         detail = f"{detail} (got {raw_input!r})"
     return ConfigError(
         _format_error(source, key, detail, allowed),
@@ -376,15 +408,19 @@ def _env_overrides(env: Mapping[str, str]) -> dict[str, Any]:
         path = [section, *[part.lower() for part in parts[1:]]]
         if any(not part for part in path):
             continue
-        try:
-            value: Any = yaml.safe_load(raw_value)
-        except yaml.YAMLError as exc:
-            source = f"environment variable {raw_name}"
-            raise ConfigError(
-                _format_error(source, ".".join(path), f"invalid value: {exc}", ()),
-                file=source,
-                key=".".join(path),
-            ) from exc
+        if path[0] == "llm" and path[-1] in ("model", "base_url", "api_key"):
+            # Provider strings must stay text even when they look like numbers.
+            value: Any = raw_value.strip() or None
+        else:
+            try:
+                value = yaml.safe_load(raw_value)
+            except yaml.YAMLError as exc:
+                source = f"environment variable {raw_name}"
+                raise ConfigError(
+                    _format_error(source, ".".join(path), f"invalid value: {exc}", ()),
+                    file=source,
+                    key=".".join(path),
+                ) from exc
         cursor = merged
         for part in path[:-1]:
             child = cursor.get(part)
@@ -393,7 +429,68 @@ def _env_overrides(env: Mapping[str, str]) -> dict[str, Any]:
                 cursor[part] = child
             cursor = child
         cursor[path[-1]] = value
+    current_llm = merged.get("llm")
+    llm_section: dict[str, Any] | None = current_llm if isinstance(current_llm, dict) else None
+    for field, names in _LLM_ENV_ALIASES:
+        if llm_section is not None and llm_section.get(field) not in (None, ""):
+            continue
+        for name in names:
+            alias = env.get(name, "").strip()
+            if alias:
+                if llm_section is None:
+                    llm_section = {}
+                    merged["llm"] = llm_section
+                llm_section[field] = alias
+                break
     return merged
+
+
+def parse_dotenv(text: str) -> dict[str, str]:
+    """Parse simple KEY=VALUE lines from a .env file without executing code."""
+    values: dict[str, str] = {}
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export ") :].lstrip()
+        if "=" not in line:
+            continue
+        name, value = line.split("=", 1)
+        name = name.strip()
+        if not name or not (name[0].isalpha() or name[0] == "_"):
+            continue
+        if not all(char.isalnum() or char == "_" for char in name):
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+            quote = value[0]
+            value = value[1:-1]
+            if quote == '"':
+                value = value.replace("\\n", "\n").replace("\\r", "\r").replace("\\t", "\t")
+        elif " #" in value:
+            value = value.split(" #", 1)[0].rstrip()
+        values[name] = value
+    return values
+
+
+def load_dotenv_into_environ(
+    path: Path = DOTENV_PATH, environ: MutableMapping[str, str] | None = None
+) -> dict[str, str]:
+    """Load a .env file into the process environment; real env vars win."""
+    target = os.environ if environ is None else environ
+    loaded: dict[str, str] = {}
+    if not path.is_file():
+        return loaded
+    try:
+        parsed = parse_dotenv(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return loaded
+    for name, value in parsed.items():
+        if name not in target:
+            target[name] = value
+            loaded[name] = value
+    return loaded
 
 
 def _deep_merge(base: Mapping[str, Any], override: Mapping[str, Any]) -> dict[str, Any]:
