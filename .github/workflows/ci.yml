@@ -23,7 +23,7 @@ jobs:
         run: uv run --no-project --python 3.12 scripts/bootstrap.py --with-replay-data
 
       - name: Sync dependencies
-        run: uv sync --frozen
+        run: uv sync --frozen --extra otel
 
       - name: Ruff check
         run: uv run ruff check .
@@ -41,7 +41,7 @@ jobs:
           LOGURU_LEVEL: ERROR
 
       - name: Traceability
-        run: uv run python scripts/check_traceability.py --phase 0
+        run: uv run python scripts/check_traceability.py --phase 6
 
       - name: Doctor
         run: uv run careagent doctor
