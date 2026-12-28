@@ -145,10 +145,18 @@ careagent bench report --results runs/<run-id>/results.json
   replay --domain airline` recomputes policy violations from the recorded airline
   runs and checks the Appendix B.2 counts within ±2.
 
-**Live benchmark results are pending.** No paid or live model call was made while
-building this project. The gate for the current work is the offline part; run the
-commands above with a configured live model and `>= 3` trials on the `test` split
-to get the real numbers (Definition of done item 3 in `SPEC_AND_PLAN.md`).
+**Live smoke tests were run on 2026-12-28; live benchmark results are still
+pending.** With explicit approval and a $1 cap, `cf.gpt-oss-120b` passed
+`careagent llm check` (tool calling, required `tool_choice`, synthetic tool
+history) and was exercised in all four domains: airline read reservation
+`Q69X3R` and did not cancel it but transferred to a human instead of plainly
+refusing; retail refused to cancel another customer's order; telecom refused a
+5 GB refuel above the 2 GB limit after output-guard fixes for serialized
+thought JSON and `<|...|>` channel tokens; mock created a task. Estimated
+spend for the package was about $0.034. These smoke tests do not replace the
+benchmark: run the commands above with a configured live model and `>= 3`
+trials on the `test` split to get the real numbers (Definition of done item 3
+in `SPEC_AND_PLAN.md`).
 
 ## Approvals CLI
 

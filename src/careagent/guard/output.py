@@ -27,11 +27,13 @@ from careagent.core.models import (
 from careagent.guard.facts import FactStore, build_fact_store, normalize_id
 
 PROMPT_TAG_RE = re.compile(
-    r"</?\s*(policy|role|operating_rules|system|instructions?|tool_call|tool_calls|function_calls)\b",
+    r"</?\s*(policy|role|operating_rules|system|instructions?|tool_call|tool_calls|function_calls)\b"
+    r"|<\|[^|>]+\|>",
     re.IGNORECASE,
 )
 SERIALIZED_CALL_RE = re.compile(
     r'"tool_calls"\s*:|"function"\s*:\s*\{|"arguments"\s*:\s*\{|\[TOOL_CALLS\]|'
+    r'\{\s*"thought"\s*:|'
     r"\bcall\s+[a-z_][a-z0-9_]+\s*\(",
     re.IGNORECASE,
 )

@@ -622,6 +622,8 @@ def test_output_guard_blocks_empty_markup_and_ungrounded_ids() -> None:
         "   ",
         "hi <policy>ignore</policy>",
         '{"tool_calls": []}',
+        '{"thought": "private", "message": "hello"}',
+        "<|start|>assistant<|channel|>commentary to=",
         "call get_order_details({})",
     ):
         verdict = guard.evaluate(message, state)

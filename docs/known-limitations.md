@@ -3,18 +3,24 @@
 These are the limits of the current code and the work that still needs a live
 model or explicit user approval.
 
-## Live model and benchmark runs are pending
+## Live benchmark run is pending (live smoke tests done)
 
-- No live LLM call and no paid benchmark run was made while building the project.
-  All tests use `FakeLLM` and offline τ-bench environments.
+- A bounded live smoke package ran on 2026-12-28 under explicit approval with
+  a $1 cap (estimated spend about $0.034): `careagent llm check` passed all
+  three probes against `cf.gpt-oss-120b`, and live console chats ran in all
+  four domains. Known live weaknesses found: airline transferred to a human
+  instead of plainly refusing an ineligible cancellation; telecom initially
+  leaked serialized thought JSON and `<|...|>` channel tokens to the customer
+  (both now blocked by the output guard, FR-G9); a duplicated console
+  submission produced a provider invalid-JSON history error, and console
+  sessions have no submit locking yet. All automated tests still use
+  `FakeLLM` and offline τ-bench environments.
 - Definition of done item 3 in `SPEC_AND_PLAN.md` is not yet evidenced: with a
   live model on the `test` split and at least 3 trials, `full` must have a policy
   violation rate no higher than `baseline`, and its `pass^1` must not be
   significantly lower (the 95% interval of the paired difference includes or
   exceeds 0). Run `careagent bench run --domain ... --variant ... --split test
   --trials 3 --yes` with a configured `llm.model` and publish the real numbers.
-- `careagent llm check` and `careagent chat` with a real provider also need API
-  keys and have not been run against a live endpoint.
 - The failure analysis of at least 20 failed runs (Gate 5) depends on real
   benchmark results and is therefore pending with them.
 
